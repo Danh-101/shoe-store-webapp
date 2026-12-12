@@ -108,8 +108,9 @@ export default function OrderDetailCard({
         <div>
           <span className="text-[#737373] block mb-0.5">Phương thức thanh toán:</span>
           <span className="font-bold text-[#121212]">
-            Thanh toán khi nhận hàng (COD)
+            {order.paymentMethod === 'VNPAY' ? 'VNPAY Sandbox' : 'Thanh toán khi nhận hàng (COD)'}
           </span>
+          {order.paymentMethod === 'VNPAY' && <span className="mt-1 block text-[11px] text-[#737373]">{order.paymentStatus}</span>}
         </div>
       </div>
 

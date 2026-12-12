@@ -48,3 +48,14 @@ export function renderOrderCreatedEmail({ order, trackingUrl }) {
     html: shell(`Đã nhận đơn ${order.orderCode}`, `<p>Đơn COD của bạn đã được tạo.</p><ul>${htmlRows}</ul><p>Tạm tính: <strong>${order.subtotal} VND</strong><br>Phí vận chuyển: <strong>${order.shippingFee} VND</strong><br>Tổng: <strong>${order.total} VND</strong></p><p>Người nhận: ${escapeHtml(order.receiverName)} — ${escapeHtml(order.receiverPhone)}<br>Địa chỉ: ${escapeHtml(order.receiverAddress)}</p><p><a href="${escapeHtml(trackingUrl)}">Theo dõi đơn hàng</a> (bạn vẫn cần nhập số điện thoại để xem đơn).</p>`),
   };
 }
+
+export function renderPaymentConfirmedEmail({ order, trackingUrl }) {
+  const rows = order.items.map((item) => `${item.productName} — ${item.colorwayName}, EU ${item.size} × ${item.quantity}: ${item.lineTotal} VND`);
+  const htmlRows = order.items.map((item) => `<li>${escapeHtml(item.productName)} — ${escapeHtml(item.colorwayName)}, EU ${escapeHtml(item.size)} × ${item.quantity}: ${item.lineTotal} VND</li>`).join('');
+  return {
+    template: 'PAYMENT_CONFIRMED',
+    subject: `STEP/LAB đã xác nhận thanh toán đơn ${order.orderCode}`,
+    text: `Mã đơn: ${order.orderCode}\n${rows.join('\n')}\nTạm tính: ${order.subtotal} VND\nPhí vận chuyển: ${order.shippingFee} VND\nTổng: ${order.total} VND\nThanh toán: VNPAY Sandbox đã xác minh\nNgười nhận: ${order.receiverName}, ${order.receiverPhone}\nĐịa chỉ: ${order.receiverAddress}\nTheo dõi đơn: ${trackingUrl}`,
+    html: shell(`Đã xác nhận thanh toán đơn ${order.orderCode}`, `<p>Thanh toán VNPAY Sandbox của bạn đã được xác minh.</p><ul>${htmlRows}</ul><p>Tạm tính: <strong>${order.subtotal} VND</strong><br>Phí vận chuyển: <strong>${order.shippingFee} VND</strong><br>Tổng: <strong>${order.total} VND</strong></p><p>Người nhận: ${escapeHtml(order.receiverName)} — ${escapeHtml(order.receiverPhone)}<br>Địa chỉ: ${escapeHtml(order.receiverAddress)}</p><p><a href="${escapeHtml(trackingUrl)}">Theo dõi đơn hàng</a>.</p>`),
+  };
+}

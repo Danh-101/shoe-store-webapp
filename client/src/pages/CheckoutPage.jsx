@@ -21,6 +21,7 @@ import {
   saveOrderConfirmation,
 } from '../utils/checkoutSession';
 import { addRecentOrder } from '../utils/recentOrders';
+import { createVnpayPayment } from '../services/paymentService';
 
 function cartItems() {
   return (getCart() || []).map((row) => ({
@@ -56,6 +57,7 @@ export default function CheckoutPage() {
   const [otpError, setOtpError] = useState('');
   const [busyOtp, setBusyOtp] = useState(false);
   const [submitting, setSubmitting] = useState(false);
+  const [paymentMethod, setPaymentMethod] = useState('COD');
   const [submitError, setSubmitError] = useState(null);
   const nameRef = useRef(null);
   const phoneRef = useRef(null);
@@ -248,6 +250,22 @@ export default function CheckoutPage() {
         setSubmitError('Báo giá đã được cập nhật. Vui lòng kiểm tra và xác nhận lại tổng tiền.');
         return;
       }
+      if (paymentMethod === 'VNPAY') {
+        const payment = await createVnpayPayment(
+          synced.intent.id,
+          acceptedQuoteVersion,
+          credentials(synced.guestToken)
+        );
+        if (!token) addRecentOrder(payment.orderCode, new Date().toISOString());
+        clearCart();
+        if (payment.paymentUrl) {
+          window.location.assign(payment.paymentUrl);
+        } else {
+          navigate(`/payment-result?attempt=${encodeURIComponent(payment.paymentAttemptId)}`, { replace: true });
+        }
+        return;
+      }
+
       const order = await confirmCodOrder(synced.intent.id, acceptedQuoteVersion, credentials(synced.guestToken));
       if (!token) addRecentOrder(order.orderCode, new Date().toISOString());
       saveOrderConfirmation({ ...order, memberOrder: Boolean(token) });
@@ -283,7 +301,7 @@ export default function CheckoutPage() {
       <nav aria-label="Breadcrumb" className="mb-6 text-xs text-[#737373]"><Link to="/cart" className="hover:text-[#121212]">Giỏ hàng</Link> / <span className="font-bold text-[#121212]">Thanh toán</span></nav>
       <div className="border-b border-[#e5e5e0] pb-4 mb-8">
         <h1 className="text-xl sm:text-2xl font-black uppercase tracking-tight">Thanh toán</h1>
-        <p className="mt-1 text-xs text-[#737373]">Xác thực email và hoàn tất đơn COD.</p>
+        <p className="mt-1 text-xs text-[#737373]">Xác thực email và chọn COD hoặc VNPAY Sandbox.</p>
       </div>
       {quoteError ? (
         <div className="mx-auto max-w-lg border border-[#fecaca] bg-white p-8 text-center">
@@ -321,6 +339,8 @@ export default function CheckoutPage() {
             />
           )}
           summary={<CheckoutSummary quote={quote} loading={loadingQuote} />}
+          paymentMethod={paymentMethod}
+          onPaymentMethodChange={setPaymentMethod}
         />
       )}
     </div>

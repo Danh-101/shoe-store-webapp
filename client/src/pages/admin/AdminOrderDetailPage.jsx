@@ -287,7 +287,8 @@ export default function AdminOrderDetailPage() {
                   </div>
                   <div className="flex justify-between text-[11px] text-[#6b7280] pt-1">
                     <span>Phương thức:</span>
-                    <span className="font-medium text-[#121212]">Thanh toán khi nhận hàng (COD)</span>
+                    <span className="font-medium text-[#121212]">{order.paymentMethod === 'VNPAY' ? 'VNPAY Sandbox' : 'Thanh toán khi nhận hàng (COD)'}</span>
+                    {order.paymentMethod === 'VNPAY' && <span className="block text-[11px] text-[#6b7280]">{order.paymentStatus}</span>}
                   </div>
                 </div>
               </div>

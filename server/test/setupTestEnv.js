@@ -44,3 +44,12 @@ for (const key of ['SMTP_HOST', 'SMTP_USER', 'SMTP_PASS', 'MAIL_FROM_ADDRESS']) 
 process.env.OTP_HMAC_SECRET = 'test-only-otp-hmac-secret-at-least-32-characters';
 process.env.SECURITY_HASH_SECRET = 'test-only-security-hash-secret-at-least-32-characters';
 process.env.APP_BASE_URL = 'http://localhost:5173';
+process.env.VNP_ENVIRONMENT = 'SANDBOX';
+process.env.VNP_TMN_CODE = 'TESTVNP1';
+process.env.VNP_HASH_SECRET = 'test-only-vnpay-hash-secret-never-used-outside-tests';
+process.env.VNP_SANDBOX_URL = 'https://sandbox.vnpaytest.vn/paymentv2/vpcpay.html';
+// Candidate QueryDR endpoint only. Tests mock provider traffic and do not verify the live endpoint.
+process.env.VNP_QUERYDR_URL = 'https://sandbox.vnpaytest.vn/merchant_webapi/api/transaction';
+process.env.PUBLIC_BASE_URL = 'https://steplab-test.example.test';
+process.env.VNP_EXPIRE_SECONDS = '300';
+process.env.VNP_RECONCILE_INTERVAL_MS = '10000';

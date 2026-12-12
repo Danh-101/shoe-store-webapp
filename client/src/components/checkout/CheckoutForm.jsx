@@ -24,6 +24,8 @@ const CheckoutForm = forwardRef(function CheckoutForm(
     onQuoteAccepted,
     emailVerified,
     summary,
+    paymentMethod,
+    onPaymentMethodChange,
   },
   ref
 ) {
@@ -194,7 +196,7 @@ const CheckoutForm = forwardRef(function CheckoutForm(
 
       {emailVerification}
 
-      {/* Payment Method Section (COD Only) */}
+      {/* Payment Method Section */}
       <div className="bg-white border border-[#e5e5e0] p-6 sm:p-7 rounded-xs shadow-2xs">
         <div className="border-b border-[#e5e5e0] pb-3 mb-5">
           <h2 className="text-xs font-extrabold uppercase tracking-widest text-[#121212]">
@@ -202,7 +204,8 @@ const CheckoutForm = forwardRef(function CheckoutForm(
           </h2>
         </div>
 
-        <div className="p-4 border border-[#121212] bg-[#fcfcfb] rounded-xs flex items-start gap-3">
+        <label className={`p-4 border rounded-xs flex items-start gap-3 cursor-pointer ${paymentMethod === 'COD' ? 'border-[#121212] bg-[#fcfcfb]' : 'border-[#d4d4ce] bg-white'}`}>
+          <input type="radio" name="paymentMethod" value="COD" checked={paymentMethod === 'COD'} onChange={() => onPaymentMethodChange('COD')} disabled={submitting} className="mt-0.5" />
           <div className="mt-0.5 text-[#121212] shrink-0" aria-hidden="true">
             <svg className="w-4 h-4" viewBox="0 0 20 20" fill="currentColor">
               <path
@@ -220,7 +223,14 @@ const CheckoutForm = forwardRef(function CheckoutForm(
               Thanh toán khi đơn hàng được giao đến người nhận.
             </p>
           </div>
-        </div>
+        </label>
+        <label className={`mt-3 p-4 border rounded-xs flex items-start gap-3 cursor-pointer ${paymentMethod === 'VNPAY' ? 'border-[#991b1b] bg-[#fff7f7]' : 'border-[#d4d4ce] bg-white'}`}>
+          <input type="radio" name="paymentMethod" value="VNPAY" checked={paymentMethod === 'VNPAY'} onChange={() => onPaymentMethodChange('VNPAY')} disabled={submitting} className="mt-0.5" />
+          <div>
+            <p className="text-xs font-extrabold uppercase tracking-wider text-[#121212]">VNPAY Sandbox</p>
+            <p className="mt-1 text-[11px] leading-relaxed text-[#525252]">Chuyển sang cổng PAY Sandbox. STEP/LAB không tự tạo mã QR và chỉ xác nhận sau IPN/QueryDR hợp lệ.</p>
+          </div>
+        </label>
       </div>
     </div>
 
@@ -286,7 +296,7 @@ const CheckoutForm = forwardRef(function CheckoutForm(
               <span>Đang xử lý...</span>
             </>
           ) : (
-            <span>Đặt hàng (COD)</span>
+            <span>{paymentMethod === 'VNPAY' ? 'Thanh toán VNPAY Sandbox' : 'Đặt hàng (COD)'}</span>
           )}
         </button>
 

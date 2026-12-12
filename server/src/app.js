@@ -3,6 +3,7 @@ import cors from 'cors';
 import healthRoutes from './routes/health.routes.js';
 import authRoutes from './routes/auth.routes.js';
 import orderRoutes from './routes/order.routes.js';
+import paymentRoutes from './routes/payment.routes.js';
 import reviewRoutes from './routes/review.routes.js';
 import catalogRoutes from './routes/catalog.routes.js';
 import adminRoutes from './routes/admin.routes.js';
@@ -33,6 +34,7 @@ app.use('/api/uploads', express.static(MANAGED_UPLOAD_ROOT, {
 app.use('/api', healthRoutes);
 app.use('/api', authRoutes);
 app.use('/api', orderRoutes);
+app.use('/api', paymentRoutes);
 app.use('/api', reviewRoutes);
 app.use('/api', catalogRoutes);
 app.use('/api', adminRoutes);

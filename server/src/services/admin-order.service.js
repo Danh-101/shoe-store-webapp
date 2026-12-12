@@ -29,6 +29,14 @@ const ALLOWED_TRANSITIONS = {
   CANCELLED: [],
 };
 
+function allowedNextStatuses(order) {
+  const allowed = ALLOWED_TRANSITIONS[order.status] || [];
+  if (order.paymentMethod === 'VNPAY' && order.paymentStatus !== 'PAID') {
+    return allowed.filter((status) => status === 'CANCELLED' && order.paymentStatus === 'FAILED');
+  }
+  return allowed;
+}
+
 const ORDER_INCLUDE = {
   user: { select: { id: true, email: true, fullName: true, phone: true } },
   orderItems: { orderBy: { id: 'asc' } },
@@ -47,7 +55,7 @@ function transitionNotAllowed(order) {
     undefined,
     {
       currentStatus: order.status,
-      allowedNextStatuses: ALLOWED_TRANSITIONS[order.status] || [],
+      allowedNextStatuses: allowedNextStatuses(order),
     }
   );
 }
@@ -119,6 +127,7 @@ export function serializeAdminOrderListItem(order) {
     itemCount: order.orderItems.reduce((sum, item) => sum + item.quantity, 0),
     total: Math.round(Number(order.total)),
     paymentMethod: order.paymentMethod,
+    paymentStatus: order.paymentStatus,
   };
 }
 
@@ -126,7 +135,7 @@ export function serializeAdminOrderDetail(order) {
   return {
     orderCode: order.orderCode,
     status: order.status,
-    allowedNextStatuses: ALLOWED_TRANSITIONS[order.status] || [],
+    allowedNextStatuses: allowedNextStatuses(order),
     customerType: order.userId === null ? 'GUEST' : 'MEMBER',
     member: order.user ? {
       id: order.user.id,
@@ -141,6 +150,9 @@ export function serializeAdminOrderDetail(order) {
     },
     note: order.note,
     paymentMethod: order.paymentMethod,
+    paymentStatus: order.paymentStatus,
+    paidAt: order.paidAt,
+    paymentCancelReason: order.paymentCancelReason,
     subtotal: Math.round(Number(order.subtotal)),
     shippingFee: Math.round(Number(order.shippingFee)),
     total: Math.round(Number(order.total)),
@@ -211,10 +223,10 @@ export async function updateAdminOrderStatus(rawOrderCode, input) {
   const targetStatus = parseEnum(input.status, ORDER_STATUSES, 'status');
   const order = await prisma.order.findUnique({
     where: { orderCode },
-    select: { id: true, status: true },
+    select: { id: true, status: true, paymentMethod: true, paymentStatus: true },
   });
   if (!order) throw orderNotFound();
-  if (!(ALLOWED_TRANSITIONS[order.status] || []).includes(targetStatus)) {
+  if (!allowedNextStatuses(order).includes(targetStatus)) {
     throw transitionNotAllowed(order);
   }
 

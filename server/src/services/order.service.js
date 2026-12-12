@@ -564,6 +564,9 @@ function validateReceiverPhone(receiverPhone) {
 }
 
 function isCancellable(order) {
+  if (order.paymentMethod === 'VNPAY') {
+    return order.status === 'PENDING' && order.paymentStatus === 'FAILED';
+  }
   return (
     (order.status === 'PENDING' || order.status === 'PREPARING') &&
     order.stockRestoredAt === null
@@ -610,6 +613,7 @@ export function serializePublicOrder(order) {
     shippingFee: Math.round(Number(order.shippingFee)),
     total: Math.round(Number(order.total)),
     paymentMethod: order.paymentMethod,
+    paymentStatus: order.paymentStatus,
     cancellable: isCancellable(order),
     confirmable: isConfirmable(order),
     items: serializeOrderItems(order.orderItems),
@@ -626,6 +630,7 @@ function serializeMemberOrderListItem(order) {
     shippingFee: Math.round(Number(order.shippingFee)),
     total: Math.round(Number(order.total)),
     paymentMethod: order.paymentMethod,
+    paymentStatus: order.paymentStatus,
     itemCount: order.orderItems.reduce((sum, item) => sum + item.quantity, 0),
     itemPreview: serializeOrderItems(order.orderItems.slice(0, 2)),
     cancellable: isCancellable(order),
@@ -645,6 +650,7 @@ function serializeMemberOrderDetail(order) {
     shippingFee: Math.round(Number(order.shippingFee)),
     total: Math.round(Number(order.total)),
     paymentMethod: order.paymentMethod,
+    paymentStatus: order.paymentStatus,
     cancellable: isCancellable(order),
     confirmable: isConfirmable(order),
     items: serializeOrderItems(order.orderItems),
@@ -740,6 +746,37 @@ export async function cancelAuthorizedOrder(orderId) {
   const now = new Date();
 
   return prisma.$transaction(async (tx) => {
+    await tx.$queryRaw`SELECT "id" FROM "orders" WHERE "id" = ${orderId} FOR UPDATE`;
+    const current = await tx.order.findUnique({
+      where: { id: orderId },
+      include: { paymentAttempts: { include: { stockReservations: true } } },
+    });
+    if (!current) throw new AppError(ORDER_NOT_CANCELLABLE_MESSAGE, 409, 'ORDER_NOT_CANCELLABLE');
+
+    if (current.paymentMethod === 'VNPAY') {
+      const hasActive = current.paymentAttempts.some((attempt) => ['PENDING', 'NEEDS_RECONCILIATION'].includes(attempt.status));
+      const hasHeld = current.paymentAttempts.some((attempt) => attempt.stockReservations.some((reservation) => reservation.state === 'HELD'));
+      if (current.status !== 'PENDING' || current.paymentStatus !== 'FAILED' || hasActive || hasHeld) {
+        throw new AppError(ORDER_NOT_CANCELLABLE_MESSAGE, 409, 'ORDER_NOT_CANCELLABLE');
+      }
+      const changed = await tx.order.updateMany({
+        where: { id: orderId, status: 'PENDING', paymentMethod: 'VNPAY', paymentStatus: 'FAILED' },
+        data: {
+          status: 'CANCELLED', cancelledAt: now, stockRestoredAt: now,
+          paymentCancelReason: 'USER_CANCELLED_AFTER_PAYMENT_FAILURE',
+        },
+      });
+      if (changed.count !== 1) throw new AppError(ORDER_NOT_CANCELLABLE_MESSAGE, 409, 'ORDER_NOT_CANCELLABLE');
+      await tx.orderStatusHistory.create({ data: { orderId, status: 'CANCELLED', changedAt: now } });
+      const updatedOrder = await tx.order.findUnique({ where: { id: orderId } });
+      return {
+        orderCode: updatedOrder.orderCode,
+        status: updatedOrder.status,
+        cancelledAt: updatedOrder.cancelledAt,
+        cancellable: false,
+      };
+    }
+
     const updateResult = await tx.order.updateMany({
       where: {
         id: orderId,

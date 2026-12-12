@@ -61,7 +61,7 @@ function itemsForSnapshot(quote) {
   }));
 }
 
-function quoteSnapshot(quote, availabilityIssues = undefined) {
+export function quoteSnapshot(quote, availabilityIssues = undefined) {
   return {
     items: quote.items,
     subtotal: quote.subtotal,
@@ -92,7 +92,7 @@ function publicIntent(intent, guestToken) {
   };
 }
 
-function assertOwnership(intent, { memberId = null, guestToken = null }) {
+export function assertCheckoutOwnership(intent, { memberId = null, guestToken = null }) {
   if (intent.userId !== null) {
     if (memberId !== intent.userId) throw new AppError('Không có quyền truy cập Checkout Intent.', 403, 'CHECKOUT_INTENT_ACCESS_DENIED');
     return;
@@ -106,11 +106,11 @@ function assertOwnership(intent, { memberId = null, guestToken = null }) {
   }
 }
 
-async function loadOwnedIntent(id, actor, { allowCompleted = true, now = new Date() } = {}) {
+export async function loadOwnedCheckoutIntent(id, actor, { allowCompleted = true, now = new Date() } = {}) {
   validateIntentId(id);
   const intent = await prisma.checkoutIntent.findUnique({ where: { id }, include: { order: { include: { orderItems: true } } } });
   if (!intent) throw new AppError('Không tìm thấy Checkout Intent.', 404, 'CHECKOUT_INTENT_NOT_FOUND');
-  assertOwnership(intent, actor);
+  assertCheckoutOwnership(intent, actor);
   if (intent.expiresAt <= now && intent.status !== 'COMPLETED') {
     await prisma.checkoutIntent.updateMany({
       where: { id: intent.id, status: { in: ['OPEN', 'EMAIL_VERIFIED'] } },
@@ -162,11 +162,11 @@ export async function createCheckoutIntent(input, { memberId = null, now = new D
 }
 
 export async function getCheckoutIntent(id, actor) {
-  return publicIntent(await loadOwnedIntent(id, actor));
+  return publicIntent(await loadOwnedCheckoutIntent(id, actor));
 }
 
 export async function updateCheckoutIntent(id, input, actor) {
-  const intent = await loadOwnedIntent(id, actor, { allowCompleted: false });
+  const intent = await loadOwnedCheckoutIntent(id, actor, { allowCompleted: false });
   const allowed = new Set(['email', 'receiverName', 'receiverPhone', 'receiverAddress', 'note', 'items']);
   const unsupported = Object.keys(input || {}).filter((key) => !allowed.has(key));
   if (unsupported.length) throw new AppError('Checkout update contains unsupported fields', 400, 'VALIDATION_ERROR');
@@ -215,7 +215,7 @@ export async function updateCheckoutIntent(id, input, actor) {
 }
 
 export async function sendCheckoutOtp(id, actor, { ip } = {}) {
-  const intent = await loadOwnedIntent(id, actor, { allowCompleted: false });
+  const intent = await loadOwnedCheckoutIntent(id, actor, { allowCompleted: false });
   const actorKey = intent.userId !== null ? `member:${intent.userId}` : `guest:${intent.id}`;
   return sendEmailChallenge({
     purpose: 'CHECKOUT',
@@ -227,7 +227,7 @@ export async function sendCheckoutOtp(id, actor, { ip } = {}) {
 }
 
 export async function verifyCheckoutOtp(id, input, actor) {
-  const intent = await loadOwnedIntent(id, actor, { allowCompleted: false });
+  const intent = await loadOwnedCheckoutIntent(id, actor, { allowCompleted: false });
   await consumeEmailChallenge({
     challengeId: input?.challengeId,
     code: input?.otp,
@@ -248,7 +248,7 @@ export async function verifyCheckoutOtp(id, input, actor) {
   return { verified: true, verifiedAt: updated.verifiedAt, quoteVersion: updated.quoteVersion };
 }
 
-function sameQuote(stored, fresh) {
+export function sameCheckoutQuote(stored, fresh) {
   if (stored?.availabilityIssues?.length) return false;
   const comparable = (value) => ({
     items: (value?.items || []).map((item) => ({
@@ -270,7 +270,7 @@ function sameQuote(stored, fresh) {
   return JSON.stringify(comparable(stored)) === JSON.stringify(comparable(fresh));
 }
 
-async function persistLatestQuote(intentId, expectedVersion, freshQuote, availabilityIssues) {
+export async function persistLatestCheckoutQuote(intentId, expectedVersion, freshQuote, availabilityIssues) {
   const data = availabilityIssues
     ? { quoteSnapshot: { ...freshQuote, availabilityIssues }, quoteVersion: { increment: 1 } }
     : {
@@ -287,7 +287,7 @@ async function persistLatestQuote(intentId, expectedVersion, freshQuote, availab
   return prisma.checkoutIntent.findUnique({ where: { id: intentId } });
 }
 
-function serializeOrder(order, idempotentReplay) {
+export function serializeCheckoutOrder(order, idempotentReplay) {
   return {
     orderCode: order.orderCode,
     status: order.status,
@@ -309,16 +309,16 @@ function serializeOrder(order, idempotentReplay) {
 }
 
 export async function confirmCodOrder(id, input, actor) {
-  let intent = await loadOwnedIntent(id, actor);
-  if (intent.status === 'COMPLETED' && intent.order) return serializeOrder(intent.order, true);
+  let intent = await loadOwnedCheckoutIntent(id, actor);
+  if (intent.status === 'COMPLETED' && intent.order) return serializeCheckoutOrder(intent.order, true);
   if (!intent.verifiedAt || intent.status !== 'EMAIL_VERIFIED') {
     throw new AppError('Email chưa được xác thực cho checkout này.', 409, 'EMAIL_NOT_VERIFIED');
   }
 
   try {
     const fresh = await computeCheckoutQuote(intent.itemsSnapshot);
-    if (!sameQuote(intent.quoteSnapshot, fresh)) {
-      intent = await persistLatestQuote(intent.id, intent.quoteVersion, fresh);
+    if (!sameCheckoutQuote(intent.quoteSnapshot, fresh)) {
+      intent = await persistLatestCheckoutQuote(intent.id, intent.quoteVersion, fresh);
       throw new AppError('Thông tin đơn hàng đã thay đổi.', 409, 'CHECKOUT_CHANGED', undefined, {
         quote: intent.quoteSnapshot,
         quoteVersion: intent.quoteVersion,
@@ -328,7 +328,7 @@ export async function confirmCodOrder(id, input, actor) {
     if (error?.code !== 'CHECKOUT_UNAVAILABLE') throw error;
     const existingIssues = intent.quoteSnapshot?.availabilityIssues || null;
     if (JSON.stringify(existingIssues) !== JSON.stringify(error.issues || [])) {
-      intent = await persistLatestQuote(intent.id, intent.quoteVersion, intent.quoteSnapshot, error.issues || []);
+      intent = await persistLatestCheckoutQuote(intent.id, intent.quoteVersion, intent.quoteSnapshot, error.issues || []);
     }
     throw new AppError('Một hoặc nhiều sản phẩm hiện không thể đặt.', 409, 'CHECKOUT_UNAVAILABLE', error.issues, {
       quote: intent.quoteSnapshot,
@@ -354,7 +354,7 @@ export async function confirmCodOrder(id, input, actor) {
           include: { order: { include: { orderItems: true } } },
         });
         if (!locked) throw new AppError('Không tìm thấy Checkout Intent.', 404, 'CHECKOUT_INTENT_NOT_FOUND');
-        assertOwnership(locked, actor);
+        assertCheckoutOwnership(locked, actor);
         if (locked.status === 'COMPLETED' && locked.order) return { order: locked.order, replay: true };
         if (locked.expiresAt <= new Date()) throw new AppError('Checkout Intent đã hết hạn.', 410, 'CHECKOUT_INTENT_EXPIRED');
         if (locked.status !== 'EMAIL_VERIFIED' || !locked.verifiedAt) {
@@ -381,7 +381,7 @@ export async function confirmCodOrder(id, input, actor) {
           total: subtotal + shippingFee,
           paymentMethod: 'COD',
         };
-        if (!sameQuote(locked.quoteSnapshot, fresh)) {
+        if (!sameCheckoutQuote(locked.quoteSnapshot, fresh)) {
           return { requote: quoteSnapshot(fresh), fresh, expectedVersion: locked.quoteVersion };
         }
 
@@ -424,7 +424,7 @@ export async function confirmCodOrder(id, input, actor) {
           },
           include: { orderItems: true },
         });
-        const orderData = serializeOrder(order, false);
+        const orderData = serializeCheckoutOrder(order, false);
         const appBaseUrl = (process.env.APP_BASE_URL || 'http://localhost:5173').replace(/\/$/, '');
         const rendered = renderOrderCreatedEmail({
           order: {
@@ -449,7 +449,7 @@ export async function confirmCodOrder(id, input, actor) {
 
       if (result.requote) {
         const latest = result.fresh
-          ? await persistLatestQuote(intent.id, result.expectedVersion, result.fresh)
+          ? await persistLatestCheckoutQuote(intent.id, result.expectedVersion, result.fresh)
           : await prisma.checkoutIntent.findUnique({ where: { id: intent.id } });
         throw new AppError('Thông tin đơn hàng đã thay đổi.', 409, 'CHECKOUT_CHANGED', undefined, {
           quote: latest.quoteSnapshot,
@@ -457,16 +457,16 @@ export async function confirmCodOrder(id, input, actor) {
         });
       }
       if (result.unavailable) {
-        const latest = await persistLatestQuote(intent.id, result.expectedVersion, result.current, result.unavailable);
+        const latest = await persistLatestCheckoutQuote(intent.id, result.expectedVersion, result.current, result.unavailable);
         throw new AppError('Một hoặc nhiều sản phẩm hiện không thể đặt.', 409, 'CHECKOUT_UNAVAILABLE', result.unavailable, {
           quote: latest.quoteSnapshot,
           quoteVersion: latest.quoteVersion,
         });
       }
-      return serializeOrder(result.order, result.replay);
+      return serializeCheckoutOrder(result.order, result.replay);
     } catch (error) {
       if (error instanceof StockRevalidationSignal) {
-        const latest = await persistLatestQuote(intent.id, error.expectedVersion, error.current, error.issues);
+        const latest = await persistLatestCheckoutQuote(intent.id, error.expectedVersion, error.current, error.issues);
         throw new AppError('Một hoặc nhiều sản phẩm hiện không thể đặt.', 409, 'CHECKOUT_UNAVAILABLE', error.issues, {
           quote: latest.quoteSnapshot,
           quoteVersion: latest.quoteVersion,
