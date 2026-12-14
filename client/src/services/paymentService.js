@@ -21,9 +21,9 @@ async function paymentRequest(path, { method = 'GET', token, guestToken, body } 
   return data?.data;
 }
 
-export function createVnpayPayment(checkoutIntentId, acceptedQuoteVersion, credentials = {}) {
+export function createVnpayPayment(checkoutIntentId, acceptedQuoteVersion, bankCode, credentials = {}) {
   return paymentRequest('/payments/vnpay/create', {
-    method: 'POST', body: { checkoutIntentId, acceptedQuoteVersion }, ...credentials,
+    method: 'POST', body: { checkoutIntentId, acceptedQuoteVersion, bankCode }, ...credentials,
   });
 }
 
@@ -31,8 +31,14 @@ export function getPaymentStatus(paymentAttemptId, credentials = {}) {
   return paymentRequest(`/payments/${encodeURIComponent(paymentAttemptId)}/status`, credentials);
 }
 
-export function retryVnpayPayment(paymentAttemptId, credentials = {}) {
+export function retryVnpayPayment(paymentAttemptId, bankCode, credentials = {}) {
   return paymentRequest(`/payments/${encodeURIComponent(paymentAttemptId)}/retry`, {
+    method: 'POST', body: { bankCode }, ...credentials,
+  });
+}
+
+export function switchVnpayPaymentToCod(paymentAttemptId, credentials = {}) {
+  return paymentRequest(`/payments/${encodeURIComponent(paymentAttemptId)}/switch-cod`, {
     method: 'POST', body: {}, ...credentials,
   });
 }

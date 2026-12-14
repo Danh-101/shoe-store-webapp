@@ -58,6 +58,7 @@ export default function CheckoutPage() {
   const [busyOtp, setBusyOtp] = useState(false);
   const [submitting, setSubmitting] = useState(false);
   const [paymentMethod, setPaymentMethod] = useState('COD');
+  const [vnpayBankCode, setVnpayBankCode] = useState('VNBANK');
   const [submitError, setSubmitError] = useState(null);
   const nameRef = useRef(null);
   const phoneRef = useRef(null);
@@ -254,6 +255,7 @@ export default function CheckoutPage() {
         const payment = await createVnpayPayment(
           synced.intent.id,
           acceptedQuoteVersion,
+          vnpayBankCode,
           credentials(synced.guestToken)
         );
         if (!token) addRecentOrder(payment.orderCode, new Date().toISOString());
@@ -341,6 +343,8 @@ export default function CheckoutPage() {
           summary={<CheckoutSummary quote={quote} loading={loadingQuote} />}
           paymentMethod={paymentMethod}
           onPaymentMethodChange={setPaymentMethod}
+          vnpayBankCode={vnpayBankCode}
+          onVnpayBankCodeChange={setVnpayBankCode}
         />
       )}
     </div>

@@ -204,6 +204,14 @@ export default function MemberOrdersPage() {
                         >
                           Xem chi tiết
                         </Link>
+                        {order.paymentActions?.canPayNow && order.paymentActions.latestPaymentAttemptId && (
+                          <Link
+                            to={`/payment-result?attempt=${encodeURIComponent(order.paymentActions.latestPaymentAttemptId)}`}
+                            className="mt-2 inline-flex min-h-[44px] w-full items-center justify-center bg-[#121212] px-5 py-2.5 text-xs font-extrabold uppercase tracking-wider text-white lg:w-auto"
+                          >
+                            Thanh toán ngay
+                          </Link>
+                        )}
                       </div>
                     </article>
                   </li>

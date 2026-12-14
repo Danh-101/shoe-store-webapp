@@ -1,4 +1,6 @@
+import { Link } from 'react-router-dom';
 import { formatPrice } from '../../config/site';
+import { getPaymentMethodLabel } from '../../utils/paymentPresentation';
 import {
   formatOrderDateTime,
   getOrderTotalLabel,
@@ -108,7 +110,7 @@ export default function OrderDetailCard({
         <div>
           <span className="text-[#737373] block mb-0.5">Phương thức thanh toán:</span>
           <span className="font-bold text-[#121212]">
-            {order.paymentMethod === 'VNPAY' ? 'VNPAY Sandbox' : 'Thanh toán khi nhận hàng (COD)'}
+            {getPaymentMethodLabel(order.paymentMethod)}
           </span>
           {order.paymentMethod === 'VNPAY' && <span className="mt-1 block text-[11px] text-[#737373]">{order.paymentStatus}</span>}
         </div>
@@ -213,6 +215,16 @@ export default function OrderDetailCard({
               Đã nhận hàng
             </button>
           )}
+        </div>
+      )}
+      {actionsAvailable && order.paymentActions?.canPayNow && order.paymentActions.latestPaymentAttemptId && (
+        <div className="border-t border-[#e5e5e0] pt-5">
+          <Link
+            to={`/payment-result?attempt=${encodeURIComponent(order.paymentActions.latestPaymentAttemptId)}`}
+            className="inline-flex min-h-[44px] items-center justify-center bg-[#121212] px-6 text-xs font-bold uppercase tracking-wider text-white"
+          >
+            Thanh toán ngay
+          </Link>
         </div>
       )}
     </div>

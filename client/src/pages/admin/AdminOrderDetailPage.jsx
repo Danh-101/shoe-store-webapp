@@ -8,6 +8,7 @@ import { OrderStatusBadge, CustomerTypeBadge } from '../../components/admin/comm
 import OrderStatusTransitionModal from '../../components/admin/orders/OrderStatusTransitionModal';
 import { AdminToastContainer, useToasts } from '../../components/admin/common/AdminToast';
 import OrderItemThumbnail from '../../components/order/OrderItemThumbnail';
+import { getPaymentMethodLabel } from '../../utils/paymentPresentation';
 
 const TRANSITION_ACTIONS = {
   PREPARING: { label: 'Chuẩn bị hàng', icon: '📦', color: 'bg-[#1e40af] hover:bg-[#1d4ed8] text-white' },
@@ -287,7 +288,7 @@ export default function AdminOrderDetailPage() {
                   </div>
                   <div className="flex justify-between text-[11px] text-[#6b7280] pt-1">
                     <span>Phương thức:</span>
-                    <span className="font-medium text-[#121212]">{order.paymentMethod === 'VNPAY' ? 'VNPAY Sandbox' : 'Thanh toán khi nhận hàng (COD)'}</span>
+                    <span className="font-medium text-[#121212]">{getPaymentMethodLabel(order.paymentMethod)}</span>
                     {order.paymentMethod === 'VNPAY' && <span className="block text-[11px] text-[#6b7280]">{order.paymentStatus}</span>}
                   </div>
                 </div>

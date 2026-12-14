@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto';
 import prisma from '../config/db.js';
 import { getVnpayConfig } from '../config/vnpay.js';
 import { getShippingFee } from '../config/shipping.js';
-import { renderPaymentConfirmedEmail } from '../email/templates.js';
+import { renderOrderCreatedEmail, renderPaymentConfirmedEmail } from '../email/templates.js';
 import { AppError } from '../utils/errors.js';
 import { generateOrderCode } from '../utils/orderCode.js';
 import {
@@ -16,6 +16,13 @@ import { enqueueEmail } from './email-outbox.service.js';
 import { computeCheckoutQuote, normalizeItems, resolveCatalogItems } from './order.service.js';
 import { consumeRateLimit } from './security-throttle.service.js';
 import { buildVnpayPaymentUrl, verifyVnpayCallback } from './vnpay-gateway.service.js';
+import {
+  gatewayExpiryForAttempt,
+  initialPaymentDeadline,
+  parseVnpayBankCode,
+  paymentActionsForOrder,
+  paymentDeadlineForOrder,
+} from './payment-policy.service.js';
 
 const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 
@@ -63,15 +70,20 @@ function freshQuoteFromResolved(resolved) {
 }
 
 function publicAttempt(attempt, { paymentUrl = null, idempotentReplay = false } = {}) {
+  const latestAttempt = attempt.order.paymentAttempts?.[0] || attempt;
+  const actions = paymentActionsForOrder(attempt.order, latestAttempt);
   return {
     paymentAttemptId: attempt.id,
     orderCode: attempt.order.orderCode,
     orderStatus: attempt.order.status,
     paymentStatus: attempt.order.paymentStatus,
     attemptStatus: attempt.status,
+    bankCode: attempt.bankCode,
     amount: Math.round(Number(attempt.amount)),
     gatewayExpiresAt: attempt.gatewayExpiresAt,
     reservationExpiresAt: attempt.reservationExpiresAt,
+    paymentDeadlineAt: actions.paymentDeadlineAt,
+    paymentActions: actions,
     paymentUrl,
     idempotentReplay,
   };
@@ -86,6 +98,7 @@ function paymentUrlForAttempt(attempt, ipAddress, env) {
     orderInfo: `Thanh toan don hang ${attempt.order.orderCode}`,
     createdAt: attempt.providerCreatedAt,
     expiresAt: attempt.gatewayExpiresAt,
+    bankCode: attempt.bankCode,
   }, env).paymentUrl;
 }
 
@@ -134,6 +147,8 @@ const ATTEMPT_INCLUDE = {
     include: {
       checkoutIntent: true,
       orderItems: true,
+      stockReservations: true,
+      paymentAttempts: { orderBy: { sequence: 'desc' }, take: 1 },
     },
   },
   stockReservations: true,
@@ -141,6 +156,7 @@ const ATTEMPT_INCLUDE = {
 
 export async function createVnpayPayment(input, actor, { ipAddress, env = process.env } = {}) {
   const config = getVnpayConfig(env);
+  const bankCode = parseVnpayBankCode(input?.bankCode);
   let intent = await loadOwnedCheckoutIntent(input?.checkoutIntentId, actor);
   await applyCreateRateLimits(intent, actor, ipAddress);
 
@@ -164,8 +180,9 @@ export async function createVnpayPayment(input, actor, { ipAddress, env = proces
 
   for (let codeAttempt = 0; codeAttempt < 5; codeAttempt += 1) {
     const now = new Date();
-    const gatewayExpiresAt = new Date(now.getTime() + config.expireSeconds * 1000);
-    const reservationExpiresAt = new Date(gatewayExpiresAt.getTime() + config.reservationGraceMs);
+    const paymentDeadlineAt = initialPaymentDeadline(now);
+    const gatewayExpiresAt = gatewayExpiryForAttempt(now, paymentDeadlineAt, config.expireSeconds);
+    const reservationExpiresAt = paymentDeadlineAt;
     const orderCode = generateOrderCode(now);
     const txnRef = createTxnRef(now);
     try {
@@ -220,6 +237,8 @@ export async function createVnpayPayment(input, actor, { ipAddress, env = proces
             status: 'PENDING',
             paymentMethod: 'VNPAY',
             paymentStatus: 'PENDING',
+            paymentDeadlineAt,
+            createdAt: now,
             receiverName: locked.receiverName,
             receiverPhone: locked.receiverPhone,
             receiverAddress: locked.receiverAddress,
@@ -247,12 +266,14 @@ export async function createVnpayPayment(input, actor, { ipAddress, env = proces
             txnRef,
             sequence: 1,
             amount: fresh.total,
+            bankCode,
             providerCreatedAt: now,
             gatewayExpiresAt,
             reservationExpiresAt,
             nextReconcileAt: gatewayExpiresAt,
             stockReservations: {
               create: resolved.map((item) => ({
+                orderId: order.id,
                 variantId: item.variantId,
                 quantity: item.quantity,
                 expiresAt: reservationExpiresAt,
@@ -311,9 +332,10 @@ export async function createVnpayPayment(input, actor, { ipAddress, env = proces
   throw new AppError('Không thể tạo mã giao dịch duy nhất.', 500, 'PAYMENT_REFERENCE_GENERATION_FAILED');
 }
 
-export async function retryVnpayPayment(paymentAttemptId, actor, { ipAddress, env = process.env } = {}) {
+export async function retryVnpayPayment(paymentAttemptId, input, actor, { ipAddress, env = process.env } = {}) {
   validateUuid(paymentAttemptId);
   const config = getVnpayConfig(env);
+  const bankCode = parseVnpayBankCode(input?.bankCode);
   const source = await prisma.paymentAttempt.findUnique({ where: { id: paymentAttemptId }, include: ATTEMPT_INCLUDE });
   if (!source) throw new AppError('Không tìm thấy giao dịch thanh toán.', 404, 'PAYMENT_NOT_FOUND');
   assertCheckoutOwnership(source.order.checkoutIntent, actor);
@@ -323,18 +345,22 @@ export async function retryVnpayPayment(paymentAttemptId, actor, { ipAddress, en
     throw new AppError('Giao dịch hiện tại chưa thể thử lại.', 409, 'PAYMENT_RETRY_NOT_ALLOWED');
   }
   const now = new Date();
-  if (source.order.status === 'CANCELLED' || now > source.reservationExpiresAt) {
+  const paymentDeadlineAt = paymentDeadlineForOrder(source.order);
+  if (source.order.status === 'CANCELLED' || now >= paymentDeadlineAt) {
     throw new AppError('Đơn hàng đã hết thời hạn thử lại.', 409, 'PAYMENT_RETRY_EXPIRED');
   }
 
-  const gatewayExpiresAt = new Date(now.getTime() + config.expireSeconds * 1000);
-  const reservationExpiresAt = new Date(gatewayExpiresAt.getTime() + config.reservationGraceMs);
+  const gatewayExpiresAt = gatewayExpiryForAttempt(now, paymentDeadlineAt, config.expireSeconds);
   const txnRef = createTxnRef(now);
   const newId = await prisma.$transaction(async (tx) => {
     await tx.$queryRaw`SELECT "id" FROM "orders" WHERE "id" = ${source.orderId} FOR UPDATE`;
     const order = await tx.order.findUnique({
       where: { id: source.orderId },
-      include: { orderItems: true, paymentAttempts: { orderBy: { sequence: 'desc' } } },
+      include: {
+        orderItems: true,
+        stockReservations: true,
+        paymentAttempts: { orderBy: { sequence: 'desc' } },
+      },
     });
     if (!order || order.status === 'CANCELLED' || order.paymentMethod !== 'VNPAY') {
       throw new AppError('Đơn hàng không thể được hồi sinh.', 409, 'PAYMENT_RETRY_NOT_ALLOWED');
@@ -343,16 +369,11 @@ export async function retryVnpayPayment(paymentAttemptId, actor, { ipAddress, en
       throw new AppError('Đơn hàng đang có giao dịch chờ xử lý.', 409, 'PAYMENT_PENDING');
     }
     const latest = order.paymentAttempts[0];
-    if (!latest || latest.id !== source.id || latest.status !== 'FAILED' || now > latest.reservationExpiresAt) {
+    if (!latest || latest.id !== source.id || latest.status !== 'FAILED' || now >= paymentDeadlineForOrder(order)) {
       throw new AppError('Giao dịch không còn hợp lệ để thử lại.', 409, 'PAYMENT_RETRY_NOT_ALLOWED');
     }
-
-    for (const item of order.orderItems) {
-      const changed = await tx.variant.updateMany({
-        where: { id: item.variantId, stock: { gte: item.quantity } },
-        data: { stock: { decrement: item.quantity } },
-      });
-      if (changed.count !== 1) throw new AppError('Không còn đủ tồn kho để thử lại.', 409, 'INSUFFICIENT_STOCK');
+    if (!order.stockReservations.length || order.stockReservations.some((reservation) => reservation.state !== 'HELD')) {
+      throw new AppError('Tồn kho của đơn không còn được giữ.', 409, 'PAYMENT_RESERVATION_UNAVAILABLE');
     }
 
     const attempt = await tx.paymentAttempt.create({
@@ -362,17 +383,11 @@ export async function retryVnpayPayment(paymentAttemptId, actor, { ipAddress, en
         txnRef,
         sequence: latest.sequence + 1,
         amount: order.total,
+        bankCode,
         providerCreatedAt: now,
         gatewayExpiresAt,
-        reservationExpiresAt,
+        reservationExpiresAt: paymentDeadlineForOrder(order),
         nextReconcileAt: gatewayExpiresAt,
-        stockReservations: {
-          create: order.orderItems.map((item) => ({
-            variantId: item.variantId,
-            quantity: item.quantity,
-            expiresAt: reservationExpiresAt,
-          })),
-        },
       },
     });
     await tx.order.update({ where: { id: order.id }, data: { paymentStatus: 'PENDING', paymentCancelReason: null } });
@@ -386,8 +401,8 @@ export async function retryVnpayPayment(paymentAttemptId, actor, { ipAddress, en
   return publicAttempt(created, { paymentUrl: paymentUrlForAttempt(created, ipAddress, env) });
 }
 
-export async function releaseHeldReservations(tx, paymentAttemptId, now = new Date()) {
-  const held = await tx.stockReservation.findMany({ where: { paymentAttemptId, state: 'HELD' } });
+export async function releaseOrderReservations(tx, orderId, now = new Date()) {
+  const held = await tx.stockReservation.findMany({ where: { orderId, state: 'HELD' } });
   for (const reservation of held) {
     const changed = await tx.stockReservation.updateMany({
       where: { id: reservation.id, state: 'HELD' },
@@ -401,6 +416,104 @@ export async function releaseHeldReservations(tx, paymentAttemptId, now = new Da
     }
   }
   return held.length;
+}
+
+async function sellOrderReservations(tx, orderId, now = new Date()) {
+  return tx.stockReservation.updateMany({
+    where: { orderId, state: 'HELD' },
+    data: { state: 'SOLD', soldAt: now },
+  });
+}
+
+function assertPaymentActionAllowed(order, sourceAttempt, now) {
+  const latest = order.paymentAttempts[0];
+  if (!latest || latest.id !== sourceAttempt.id || latest.status !== 'FAILED') {
+    throw new AppError('Giao dịch mới nhất chưa thể được xử lý lại.', 409, 'PAYMENT_RETRY_NOT_ALLOWED');
+  }
+  if (order.paymentAttempts.some((attempt) => ['PENDING', 'NEEDS_RECONCILIATION'].includes(attempt.status))) {
+    throw new AppError('Kết quả giao dịch trước chưa được xác định.', 409, 'PAYMENT_RESULT_UNCERTAIN');
+  }
+  if (order.status !== 'PENDING' || order.paymentMethod !== 'VNPAY' || order.appliedPaymentAttemptId) {
+    throw new AppError('Đơn hàng không thể thay đổi phương thức thanh toán.', 409, 'PAYMENT_ACTION_NOT_ALLOWED');
+  }
+  if (now >= paymentDeadlineForOrder(order)) {
+    throw new AppError('Đơn hàng đã hết thời hạn thanh toán.', 409, 'PAYMENT_DEADLINE_EXPIRED');
+  }
+  if (!order.stockReservations.length || order.stockReservations.some((reservation) => reservation.state !== 'HELD')) {
+    throw new AppError('Tồn kho của đơn không còn được giữ.', 409, 'PAYMENT_RESERVATION_UNAVAILABLE');
+  }
+}
+
+export async function switchVnpayOrderToCod(paymentAttemptId, actor, { env = process.env } = {}) {
+  validateUuid(paymentAttemptId);
+  const source = await prisma.paymentAttempt.findUnique({ where: { id: paymentAttemptId }, include: ATTEMPT_INCLUDE });
+  if (!source) throw new AppError('Không tìm thấy giao dịch thanh toán.', 404, 'PAYMENT_NOT_FOUND');
+  assertCheckoutOwnership(source.order.checkoutIntent, actor);
+  const now = new Date();
+  const orderId = await prisma.$transaction(async (tx) => {
+    await tx.$queryRaw`SELECT "id" FROM "payment_attempts" WHERE "id" = ${source.id}::uuid FOR UPDATE`;
+    await tx.$queryRaw`SELECT "id" FROM "orders" WHERE "id" = ${source.orderId} FOR UPDATE`;
+    const order = await tx.order.findUnique({
+      where: { id: source.orderId },
+      include: {
+        orderItems: true,
+        stockReservations: true,
+        paymentAttempts: { orderBy: { sequence: 'desc' } },
+      },
+    });
+    if (!order) throw new AppError('Không tìm thấy đơn hàng.', 404, 'ORDER_NOT_FOUND');
+    assertPaymentActionAllowed(order, source, now);
+    await sellOrderReservations(tx, order.id, now);
+    const updated = await tx.order.update({
+      where: { id: order.id },
+      data: {
+        paymentMethod: 'COD',
+        paymentStatus: 'NOT_REQUIRED',
+        paymentDeadlineAt: null,
+        paymentCancelReason: null,
+      },
+      include: { orderItems: true },
+    });
+    await tx.paymentAuditEvent.create({
+      data: { paymentAttemptId: source.id, source: 'CUSTOMER', eventType: 'SWITCHED_TO_COD' },
+    });
+    const rendered = renderOrderCreatedEmail({
+      order: {
+        orderCode: updated.orderCode,
+        subtotal: Number(updated.subtotal),
+        shippingFee: Number(updated.shippingFee),
+        total: Number(updated.total),
+        receiverName: updated.receiverName,
+        receiverPhone: updated.receiverPhone,
+        receiverAddress: updated.receiverAddress,
+        items: updated.orderItems.map((item) => ({
+          productName: item.productName,
+          colorwayName: item.colorwayName,
+          size: item.size,
+          quantity: item.quantity,
+          lineTotal: Number(item.unitPrice) * item.quantity,
+        })),
+      },
+      trackingUrl: `${getVnpayConfig(env).appBaseUrl}/order-lookup?orderCode=${encodeURIComponent(updated.orderCode)}`,
+    });
+    await enqueueEmail(tx, {
+      eventKey: `order.created:${updated.id}`,
+      recipient: updated.checkoutEmail,
+      ...rendered,
+    });
+    return updated.id;
+  });
+  const order = await prisma.order.findUnique({
+    where: { id: orderId },
+    include: { paymentAttempts: { orderBy: { sequence: 'desc' }, take: 1 } },
+  });
+  return {
+    orderCode: order.orderCode,
+    orderStatus: order.status,
+    paymentMethod: order.paymentMethod,
+    paymentStatus: order.paymentStatus,
+    paymentActions: paymentActionsForOrder(order, order.paymentAttempts[0]),
+  };
 }
 
 function isPaidResult(params) {
@@ -427,7 +540,7 @@ export async function applyVerifiedVnpayResult(params, source, { env = process.e
     await tx.$queryRaw`SELECT "id" FROM "orders" WHERE "id" = ${attempt.orderId} FOR UPDATE`;
     const locked = await tx.paymentAttempt.findUnique({
       where: { id: attempt.id },
-      include: { order: { include: { orderItems: true } }, stockReservations: true },
+      include: { order: { include: { orderItems: true, stockReservations: true } } },
     });
     const now = new Date();
     await tx.paymentAuditEvent.create({
@@ -455,7 +568,6 @@ export async function applyVerifiedVnpayResult(params, source, { env = process.e
         nextReconcileAt: null,
       };
       if (locked.order.appliedPaymentAttemptId && locked.order.appliedPaymentAttemptId !== locked.id) {
-        await releaseHeldReservations(tx, locked.id, now);
         await tx.paymentAttempt.update({ where: { id: locked.id }, data: baseAttemptData });
         await tx.paymentException.upsert({
           where: { paymentAttemptId_reason: { paymentAttemptId: locked.id, reason: 'DUPLICATE_PAYMENT' } },
@@ -465,24 +577,36 @@ export async function applyVerifiedVnpayResult(params, source, { env = process.e
         return { rspCode: '00', message: 'Confirm Success' };
       }
 
-      const allHeld = locked.stockReservations.length > 0
-        && locked.stockReservations.every((reservation) => reservation.state === 'HELD');
-      if (locked.order.status === 'CANCELLED' || !allHeld) {
-        await releaseHeldReservations(tx, locked.id, now);
+      const allHeld = locked.order.stockReservations.length > 0
+        && locked.order.stockReservations.every((reservation) => reservation.state === 'HELD');
+      const deadlineAt = paymentDeadlineForOrder(locked.order);
+      if (locked.order.status === 'CANCELLED' || now >= deadlineAt || !allHeld) {
+        await releaseOrderReservations(tx, locked.orderId, now);
         await tx.paymentAttempt.update({ where: { id: locked.id }, data: baseAttemptData });
         await tx.paymentException.upsert({
           where: { paymentAttemptId_reason: { paymentAttemptId: locked.id, reason: 'LATE_PAYMENT' } },
           update: {},
           create: { orderId: locked.orderId, paymentAttemptId: locked.id, reason: 'LATE_PAYMENT', amount: locked.amount },
         });
-        await tx.order.update({ where: { id: locked.orderId }, data: { paymentStatus: 'REFUND_REQUIRED' } });
+        const cancelled = await tx.order.updateMany({
+          where: { id: locked.orderId, status: 'PENDING', appliedPaymentAttemptId: null },
+          data: {
+            status: 'CANCELLED',
+            cancelledAt: now,
+            stockRestoredAt: now,
+            paymentStatus: 'REFUND_REQUIRED',
+            paymentCancelReason: 'LATE_PAYMENT',
+          },
+        });
+        if (cancelled.count === 1) {
+          await tx.orderStatusHistory.create({ data: { orderId: locked.orderId, status: 'CANCELLED', changedAt: now } });
+        } else {
+          await tx.order.update({ where: { id: locked.orderId }, data: { paymentStatus: 'REFUND_REQUIRED' } });
+        }
         return { rspCode: '00', message: 'Confirm Success' };
       }
 
-      await tx.stockReservation.updateMany({
-        where: { paymentAttemptId: locked.id, state: 'HELD' },
-        data: { state: 'SOLD', soldAt: now },
-      });
+      await sellOrderReservations(tx, locked.orderId, now);
       await tx.paymentAttempt.update({
         where: { id: locked.id }, data: { ...baseAttemptData, appliedToOrderAt: now },
       });
@@ -542,7 +666,6 @@ export async function applyVerifiedVnpayResult(params, source, { env = process.e
       return { rspCode: '00', message: 'Confirm Success' };
     }
 
-    await releaseHeldReservations(tx, locked.id, now);
     await tx.paymentAttempt.update({
       where: { id: locked.id },
       data: {
@@ -594,6 +717,16 @@ export async function resolveVnpayReturn(params, { env = process.env } = {}) {
         gatewayTransactionNo: typeof params.vnp_TransactionNo === 'string' ? params.vnp_TransactionNo : null,
       },
     });
+    if (signatureValid && ['PENDING', 'NEEDS_RECONCILIATION'].includes(attempt.status)) {
+      await prisma.paymentAttempt.updateMany({
+        where: { id: attempt.id, status: { in: ['PENDING', 'NEEDS_RECONCILIATION'] } },
+        data: { status: 'NEEDS_RECONCILIATION', nextReconcileAt: new Date() },
+      });
+      await prisma.order.updateMany({
+        where: { id: attempt.orderId, status: 'PENDING', appliedPaymentAttemptId: null },
+        data: { paymentStatus: 'NEEDS_RECONCILIATION' },
+      });
+    }
   }
   const url = new URL('/payment-result', `${config.appBaseUrl}/`);
   if (attempt) url.searchParams.set('attempt', attempt.id);

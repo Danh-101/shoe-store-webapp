@@ -4,7 +4,9 @@ import {
   processVnpayIpn,
   resolveVnpayReturn,
   retryVnpayPayment,
+  switchVnpayOrderToCod,
 } from '../services/payment.service.js';
+import { reconcilePaymentStatusOnAccess } from '../services/payment-reconciliation.service.js';
 import { normalizeClientIp } from '../services/security-throttle.service.js';
 
 function checkoutActor(req) {
@@ -34,7 +36,7 @@ export async function createPayment(req, res, next) {
 
 export async function retryPayment(req, res, next) {
   try {
-    const result = await retryVnpayPayment(req.params.paymentAttemptId, checkoutActor(req), {
+    const result = await retryVnpayPayment(req.params.paymentAttemptId, req.body || {}, checkoutActor(req), {
       ipAddress: normalizeClientIp(req),
     });
     res.status(201).json({ success: true, data: result });
@@ -45,7 +47,19 @@ export async function retryPayment(req, res, next) {
 
 export async function readPaymentStatus(req, res, next) {
   try {
-    const result = await getPaymentStatus(req.params.paymentAttemptId, checkoutActor(req));
+    const actor = checkoutActor(req);
+    await getPaymentStatus(req.params.paymentAttemptId, actor);
+    await reconcilePaymentStatusOnAccess(req.params.paymentAttemptId);
+    const result = await getPaymentStatus(req.params.paymentAttemptId, actor);
+    res.status(200).json({ success: true, data: result });
+  } catch (error) {
+    next(error);
+  }
+}
+
+export async function switchPaymentToCod(req, res, next) {
+  try {
+    const result = await switchVnpayOrderToCod(req.params.paymentAttemptId, checkoutActor(req));
     res.status(200).json({ success: true, data: result });
   } catch (error) {
     next(error);

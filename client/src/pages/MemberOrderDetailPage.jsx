@@ -16,6 +16,7 @@ import {
   getOrderStatusPresentation,
   isCancelledOrder,
 } from '../utils/orderPresentation';
+import { getPaymentMethodLabel } from '../utils/paymentPresentation';
 
 const STALE_STATUS_MESSAGE =
   'Trạng thái đơn hàng vừa thay đổi. Thông tin mới nhất đang được cập nhật.';
@@ -273,8 +274,19 @@ export default function MemberOrderDetailPage() {
                 )}
                 <div className="mt-5 border-t border-[#eeeeea] pt-4 text-xs">
                   <p className="text-[#737373]">Phương thức thanh toán</p>
-                  <p className="mt-1 font-bold">Thanh toán khi nhận hàng (COD)</p>
+                  <p className="mt-1 font-bold">{getPaymentMethodLabel(order.paymentMethod)}</p>
+                  {order.paymentMethod === 'VNPAY' && (
+                    <p className="mt-1 text-[11px] text-[#737373]">{order.paymentStatus}</p>
+                  )}
                 </div>
+                {order.paymentActions?.canPayNow && order.paymentActions.latestPaymentAttemptId && (
+                  <Link
+                    to={`/payment-result?attempt=${encodeURIComponent(order.paymentActions.latestPaymentAttemptId)}`}
+                    className="mt-5 flex min-h-[46px] w-full items-center justify-center bg-[#121212] px-5 text-xs font-extrabold uppercase tracking-wider text-white"
+                  >
+                    Thanh toán ngay
+                  </Link>
+                )}
               </section>
 
               <section className="border border-[#d4d4ce] bg-white p-5 sm:p-6">

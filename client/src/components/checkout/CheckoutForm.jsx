@@ -26,6 +26,8 @@ const CheckoutForm = forwardRef(function CheckoutForm(
     summary,
     paymentMethod,
     onPaymentMethodChange,
+    vnpayBankCode,
+    onVnpayBankCodeChange,
   },
   ref
 ) {
@@ -231,6 +233,19 @@ const CheckoutForm = forwardRef(function CheckoutForm(
             <p className="mt-1 text-[11px] leading-relaxed text-[#525252]">Chuyển sang cổng PAY Sandbox. STEP/LAB không tự tạo mã QR và chỉ xác nhận sau IPN/QueryDR hợp lệ.</p>
           </div>
         </label>
+        {paymentMethod === 'VNPAY' && (
+          <fieldset className="mt-3 border border-[#d4d4ce] p-4">
+            <legend className="px-1 text-[11px] font-bold uppercase tracking-wider">Kênh thanh toán Sandbox</legend>
+            <label className="flex items-center gap-2 text-xs">
+              <input type="radio" name="vnpayBankCode" value="VNBANK" checked={vnpayBankCode === 'VNBANK'} onChange={() => onVnpayBankCodeChange('VNBANK')} disabled={submitting} />
+              Thẻ ATM/tài khoản nội địa (dùng thẻ NCB Sandbox)
+            </label>
+            <label className="mt-3 flex items-center gap-2 text-xs">
+              <input type="radio" name="vnpayBankCode" value="VNPAYQR" checked={vnpayBankCode === 'VNPAYQR'} onChange={() => onVnpayBankCodeChange('VNPAYQR')} disabled={submitting} />
+              VNPAY QR
+            </label>
+          </fieldset>
+        )}
       </div>
     </div>
 

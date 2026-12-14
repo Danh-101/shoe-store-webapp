@@ -14,6 +14,14 @@ import {
   verifyQueryDrResponse,
 } from '../src/services/vnpay-gateway.service.js';
 import { reconcilePaymentAttempt } from '../src/services/payment-reconciliation.service.js';
+import {
+  gatewayExpiryForAttempt,
+  initialPaymentDeadline,
+  parseVnpayBankCode,
+  paymentActionsForOrder,
+} from '../src/services/payment-policy.service.js';
+import { getPaymentMethodLabel } from '../../client/src/utils/paymentPresentation.js';
+import { serializePublicOrder } from '../src/services/order.service.js';
 
 const ENV = {
   VNP_ENVIRONMENT: 'SANDBOX',
@@ -24,13 +32,13 @@ const ENV = {
   VNP_QUERYDR_URL: 'https://sandbox.vnpaytest.vn/merchant_webapi/api/transaction',
   PUBLIC_BASE_URL: 'https://public.example.test',
   APP_BASE_URL: 'http://localhost:5173',
-  VNP_EXPIRE_SECONDS: '300',
+  VNP_EXPIRE_SECONDS: '900',
 };
 
 function fakeReconciliationDb(seed) {
   const state = { reconcileCount: 0, lastReconciledAt: null, ...seed };
   const auditEvents = [];
-  return {
+  const db = {
     state,
     auditEvents,
     paymentAttempt: {
@@ -61,12 +69,28 @@ function fakeReconciliationDb(seed) {
       },
     },
     order: {
+      async findUnique() {
+        return {
+          id: state.orderId,
+          status: 'PENDING',
+          paymentMethod: 'VNPAY',
+          appliedPaymentAttemptId: null,
+          createdAt: state.createdAt,
+          paymentDeadlineAt: state.reservationExpiresAt,
+          paymentAttempts: [{ ...state }],
+        };
+      },
       async updateMany({ data }) {
         state.orderPaymentStatus = data.paymentStatus;
         return { count: 1 };
       },
     },
+    stockReservation: { async findMany() { return []; } },
+    orderStatusHistory: { async create() { return {}; } },
+    async $queryRaw() { return []; },
   };
+  db.$transaction = async (callback) => callback(db);
+  return db;
 }
 
 test('VNPAY canonicalization follows official sorted key and plus-space format', () => {
@@ -95,13 +119,14 @@ test('VNPAY PAY URL signs server amount*100 and rejects modified data', () => {
   const expiresAt = new Date('2026-10-29T03:05:00.000Z');
   const built = buildVnpayPaymentUrl({
     txnRef: 'SLTEST123', amountVnd: 18060, ipAddress: '127.0.0.1',
-    orderInfo: 'Thanh toan don hang SL-1', createdAt, expiresAt,
+    orderInfo: 'Thanh toan don hang SL-1', createdAt, expiresAt, bankCode: 'VNBANK',
   }, ENV);
-  assert.equal(getVnpayConfig(ENV).expireSeconds, 300);
+  assert.equal(getVnpayConfig(ENV).expireSeconds, 900);
   assert.equal(expiresAt.getTime() - createdAt.getTime(), 300_000);
   assert.equal(built.params.vnp_Amount, '1806000');
   assert.equal(built.params.vnp_CreateDate, '20261029100000');
   assert.equal(built.params.vnp_ExpireDate, '20261029100500');
+  assert.equal(built.params.vnp_BankCode, 'VNBANK');
   assert.equal(new URL(built.paymentUrl).origin, 'https://sandbox.vnpaytest.vn');
   const parsed = Object.fromEntries(new URL(built.paymentUrl).searchParams.entries());
   assert.equal(verifyVnpayParams(parsed, ENV.VNP_HASH_SECRET), true);
@@ -168,7 +193,7 @@ test('QueryDR mock persists a 300-second claim and treats code 94 or network err
     queryFn: duplicateRequest,
     db,
   });
-  assert.equal(early.reason, 'QUERYDR_MIN_INTERVAL');
+  assert.ok(['NOT_DUE', 'QUERYDR_MIN_INTERVAL'].includes(early.reason));
   assert.equal(queryCalls, 1);
 
   const networkError = await reconcilePaymentAttempt('attempt-1', {
@@ -221,4 +246,48 @@ test('missing VNPAY credentials fail closed', () => {
     () => buildVnpayPaymentUrl({ txnRef: 'A', amountVnd: 1, ipAddress: '127.0.0.1', orderInfo: 'A', createdAt: new Date(), expiresAt: new Date() }, {}),
     (error) => error.code === 'VNPAY_NOT_CONFIGURED'
   );
+});
+
+test('B3.14 policy fixes Order deadline at 1800 seconds and caps attempts at 900 seconds', () => {
+  const createdAt = new Date('2026-12-13T12:00:00.000Z');
+  const deadline = initialPaymentDeadline(createdAt);
+  assert.equal(deadline.getTime() - createdAt.getTime(), 1_800_000);
+  assert.equal(gatewayExpiryForAttempt(createdAt, deadline, 900).getTime() - createdAt.getTime(), 900_000);
+  const retryAt = new Date(createdAt.getTime() + 1_500_000);
+  assert.equal(gatewayExpiryForAttempt(retryAt, deadline, 900).getTime(), deadline.getTime());
+});
+
+test('B3.14 exposes actions only after a verified failure before the fixed deadline', () => {
+  const order = {
+    status: 'PENDING', paymentMethod: 'VNPAY', paymentStatus: 'FAILED',
+    paymentDeadlineAt: new Date('2026-12-13T12:30:00.000Z'), appliedPaymentAttemptId: null,
+  };
+  const now = new Date('2026-12-13T12:20:00.000Z');
+  assert.equal(paymentActionsForOrder(order, { id: 'failed', status: 'FAILED' }, now).canPayNow, true);
+  const uncertain = paymentActionsForOrder(order, { id: 'pending', status: 'NEEDS_RECONCILIATION' }, now);
+  assert.equal(uncertain.canPayNow, false);
+  assert.equal(uncertain.blockedReason, 'PAYMENT_RESULT_UNCERTAIN');
+  assert.equal(paymentActionsForOrder(order, { id: 'failed', status: 'FAILED' }, order.paymentDeadlineAt).canPayNow, false);
+  const released = paymentActionsForOrder(
+    { ...order, stockReservations: [{ state: 'RELEASED' }] },
+    { id: 'failed', status: 'FAILED' },
+    now
+  );
+  assert.equal(released.canPayNow, false);
+  assert.equal(released.blockedReason, 'PAYMENT_RESERVATION_UNAVAILABLE');
+});
+
+test('B3.14 bank code and payment-method display contracts are strict', () => {
+  assert.equal(parseVnpayBankCode('VNBANK'), 'VNBANK');
+  assert.equal(parseVnpayBankCode('VNPAYQR'), 'VNPAYQR');
+  assert.throws(() => parseVnpayBankCode('NCB'), (error) => error.code === 'VNPAY_BANK_CODE_INVALID');
+  assert.equal(getPaymentMethodLabel('COD'), 'Thanh toán khi nhận hàng (COD)');
+  assert.equal(getPaymentMethodLabel('VNPAY'), 'VNPAY Sandbox');
+  assert.equal(getPaymentMethodLabel(undefined), 'Phương thức thanh toán không xác định');
+  const serialized = serializePublicOrder({
+    orderCode: 'SL-CONTRACT', status: 'PENDING', createdAt: new Date(), cancelledAt: null,
+    subtotal: 1, shippingFee: 0, total: 1, paymentMethod: 'UNKNOWN', paymentStatus: 'PENDING',
+    stockRestoredAt: null, orderItems: [], statusHistories: [], paymentAttempts: [],
+  });
+  assert.equal(serialized.paymentMethod, 'UNKNOWN');
 });

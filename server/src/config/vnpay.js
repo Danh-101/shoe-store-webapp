@@ -36,8 +36,8 @@ export function getVnpayConfig(env = process.env) {
   }
 
   const expireSeconds = Number.parseInt(env.VNP_EXPIRE_SECONDS, 10);
-  if (!Number.isInteger(expireSeconds) || expireSeconds < 60 || expireSeconds > 86_400) {
-    throw configurationError('VNP_EXPIRE_SECONDS phải là thời hạn được provider hỗ trợ.');
+  if (!Number.isInteger(expireSeconds) || expireSeconds < 60 || expireSeconds > 900) {
+    throw configurationError('VNP_EXPIRE_SECONDS phải từ 60 đến 900 giây.');
   }
 
   const workerIntervalMs = Number.parseInt(env.VNP_RECONCILE_INTERVAL_MS || '10000', 10);
@@ -59,7 +59,6 @@ export function getVnpayConfig(env = process.env) {
     publicBaseUrl: parseHttpsUrl(env.PUBLIC_BASE_URL.trim(), 'PUBLIC_BASE_URL'),
     appBaseUrl: env.APP_BASE_URL.trim().replace(/\/$/, ''),
     expireSeconds,
-    reservationGraceMs: 120_000,
     workerIntervalMs,
   };
 }

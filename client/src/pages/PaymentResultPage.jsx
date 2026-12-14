@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useState } from 'react';
 import { Link, useSearchParams } from 'react-router-dom';
 import { useAuth } from '../context/authContextValue';
-import { getPaymentStatus, retryVnpayPayment } from '../services/paymentService';
+import { getPaymentStatus, retryVnpayPayment, switchVnpayPaymentToCod } from '../services/paymentService';
 import { clearCart } from '../utils/cartStorage';
 import { clearCheckoutIntentSession, getCheckoutIntentSession } from '../utils/checkoutSession';
 
@@ -18,6 +18,7 @@ export default function PaymentResultPage() {
   const [payment, setPayment] = useState(null);
   const [error, setError] = useState('');
   const [retrying, setRetrying] = useState(false);
+  const [bankCode, setBankCode] = useState('VNBANK');
   const [clockMs, setClockMs] = useState(() => Date.now());
   const guestToken = getCheckoutIntentSession()?.guestToken || null;
 
@@ -53,12 +54,13 @@ export default function PaymentResultPage() {
   }, []);
 
   const handleRetry = async () => {
-    if (!attemptId || retrying) return;
+    const retryAttemptId = payment?.paymentActions?.latestPaymentAttemptId || attemptId;
+    if (!retryAttemptId || retrying) return;
     setRetrying(true);
     setError('');
     try {
       const credentials = token ? { token } : { guestToken: guestToken || undefined };
-      const next = await retryVnpayPayment(attemptId, credentials);
+      const next = await retryVnpayPayment(retryAttemptId, bankCode, credentials);
       if (!next.paymentUrl) throw new Error('Không nhận được URL thanh toán.');
       window.location.assign(next.paymentUrl);
     } catch (requestError) {
@@ -67,8 +69,26 @@ export default function PaymentResultPage() {
     }
   };
 
+  const handleSwitchToCod = async () => {
+    const sourceAttemptId = payment?.paymentActions?.latestPaymentAttemptId || attemptId;
+    if (!sourceAttemptId || retrying) return;
+    setRetrying(true);
+    setError('');
+    try {
+      const credentials = token ? { token } : { guestToken: guestToken || undefined };
+      await switchVnpayPaymentToCod(sourceAttemptId, credentials);
+      await refresh();
+    } catch (requestError) {
+      setError(requestError.message || 'Không thể chuyển sang COD.');
+    } finally {
+      setRetrying(false);
+    }
+  };
+
   const paid = payment?.paymentStatus === 'PAID';
   const cancelled = payment?.orderStatus === 'CANCELLED';
+  const canPayNow = payment?.paymentActions?.canPayNow === true;
+  const canSwitchToCod = payment?.paymentActions?.canSwitchToCod === true;
   const failed = payment?.attemptStatus === 'FAILED' && !cancelled;
   const remainingSeconds = payment?.gatewayExpiresAt
     ? Math.max(0, Math.ceil((new Date(payment.gatewayExpiresAt).getTime() - clockMs) / 1000))
@@ -99,6 +119,12 @@ export default function PaymentResultPage() {
           </p>
         )}
 
+        {payment?.paymentDeadlineAt && !paid && !cancelled && (
+          <p className="mt-2 text-xs font-bold text-[#525252]">
+            Giữ đơn đến: {new Date(payment.paymentDeadlineAt).toLocaleString('vi-VN')}
+          </p>
+        )}
+
         {payment && (
           <dl className="mt-6 grid gap-3 border-y border-[#e5e5e0] py-5 text-xs sm:grid-cols-2">
             <div><dt className="text-[#737373]">Mã đơn</dt><dd className="mt-1 font-bold">{payment.orderCode}</dd></div>
@@ -111,9 +137,20 @@ export default function PaymentResultPage() {
         {error && <p role="alert" className="mt-4 border border-[#fecaca] bg-[#fef2f2] p-3 text-xs text-[#991b1b]">{error}</p>}
 
         <div className="mt-6 flex flex-col gap-3 sm:flex-row">
-          {failed && (
+          {canPayNow && (
+            <select value={bankCode} onChange={(event) => setBankCode(event.target.value)} disabled={retrying} className="min-h-11 border border-[#d4d4ce] px-3 text-xs font-bold">
+              <option value="VNBANK">Thẻ nội địa (NCB Sandbox)</option>
+              <option value="VNPAYQR">VNPAY QR</option>
+            </select>
+          )}
+          {canPayNow && (
             <button type="button" onClick={handleRetry} disabled={retrying} className="min-h-11 bg-[#121212] px-5 text-xs font-bold uppercase tracking-wider text-white disabled:opacity-50">
               {retrying ? 'Đang tạo giao dịch...' : 'Thử lại VNPAY'}
+            </button>
+          )}
+          {canSwitchToCod && (
+            <button type="button" onClick={handleSwitchToCod} disabled={retrying} className="min-h-11 border border-[#121212] px-5 text-xs font-bold uppercase tracking-wider disabled:opacity-50">
+              Chuyển sang COD
             </button>
           )}
           {!paid && !cancelled && !failed && (

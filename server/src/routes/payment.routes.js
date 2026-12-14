@@ -3,6 +3,7 @@ import {
   createPayment,
   readPaymentStatus,
   retryPayment,
+  switchPaymentToCod,
   vnpayIpn,
   vnpayReturn,
 } from '../controllers/payment.controller.js';
@@ -15,6 +16,7 @@ router.get('/payments/vnpay/ipn', vnpayIpn);
 router.get('/payments/vnpay/return', vnpayReturn);
 router.post('/payments/vnpay/create', strictOptionalMember, createPayment);
 router.post('/payments/:paymentAttemptId/retry', strictOptionalMember, retryPayment);
+router.post('/payments/:paymentAttemptId/switch-cod', strictOptionalMember, switchPaymentToCod);
 router.get('/payments/:paymentAttemptId/status', strictOptionalMember, readPaymentStatus);
 
 export default router;

@@ -3,10 +3,16 @@ import { runPaymentReconciliationSweep } from './payment-reconciliation.service.
 
 export function startPaymentReconciliationWorker({
   env = process.env,
-  onError = (error) => console.error('Payment reconciliation sweep failed:', error),
+  onError = (error) => console.error(JSON.stringify({
+    component: 'payment-reconciliation', event: 'sweep_error', errorName: error?.name || 'Error',
+  })),
 } = {}) {
-  if (!hasVnpayConfiguration(env)) return { configured: false, runNow: async () => null, stop() {} };
+  if (!hasVnpayConfiguration(env)) {
+    console.warn(JSON.stringify({ component: 'payment-reconciliation', event: 'worker_disabled', reason: 'CONFIG_MISSING' }));
+    return { configured: false, runNow: async () => null, stop() {} };
+  }
   const { workerIntervalMs } = getVnpayConfig(env);
+  console.info(JSON.stringify({ component: 'payment-reconciliation', event: 'worker_started', workerIntervalMs }));
   let running = false;
   const run = async () => {
     if (running) return null;

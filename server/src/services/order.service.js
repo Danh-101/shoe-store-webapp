@@ -2,6 +2,7 @@ import prisma from '../config/db.js';
 import { getShippingFee } from '../config/shipping.js';
 import { AppError } from '../utils/errors.js';
 import { generateOrderCode } from '../utils/orderCode.js';
+import { paymentActionsForOrder } from './payment-policy.service.js';
 
 /**
  * Validates phone number according to practical requirements:
@@ -599,6 +600,17 @@ function serializeOrderItems(orderItems = []) {
   });
 }
 
+function serializePaymentState(order) {
+  const latestAttempt = order.paymentAttempts?.[0] || null;
+  const actions = paymentActionsForOrder(order, latestAttempt);
+  return {
+    paymentMethod: order.paymentMethod,
+    paymentStatus: order.paymentStatus,
+    paymentDeadlineAt: actions.paymentDeadlineAt,
+    paymentActions: actions,
+  };
+}
+
 /**
  * Serializes an Order into a privacy-preserving, Guest-safe public representation.
  * Explicitly omits: receiverName, receiverAddress, receiverPhone, receiverPhoneMasked, note, userId, internal IDs.
@@ -612,8 +624,7 @@ export function serializePublicOrder(order) {
     subtotal: Math.round(Number(order.subtotal)),
     shippingFee: Math.round(Number(order.shippingFee)),
     total: Math.round(Number(order.total)),
-    paymentMethod: order.paymentMethod,
-    paymentStatus: order.paymentStatus,
+    ...serializePaymentState(order),
     cancellable: isCancellable(order),
     confirmable: isConfirmable(order),
     items: serializeOrderItems(order.orderItems),
@@ -629,8 +640,7 @@ function serializeMemberOrderListItem(order) {
     subtotal: Math.round(Number(order.subtotal)),
     shippingFee: Math.round(Number(order.shippingFee)),
     total: Math.round(Number(order.total)),
-    paymentMethod: order.paymentMethod,
-    paymentStatus: order.paymentStatus,
+    ...serializePaymentState(order),
     itemCount: order.orderItems.reduce((sum, item) => sum + item.quantity, 0),
     itemPreview: serializeOrderItems(order.orderItems.slice(0, 2)),
     cancellable: isCancellable(order),
@@ -649,8 +659,7 @@ function serializeMemberOrderDetail(order) {
     subtotal: Math.round(Number(order.subtotal)),
     shippingFee: Math.round(Number(order.shippingFee)),
     total: Math.round(Number(order.total)),
-    paymentMethod: order.paymentMethod,
-    paymentStatus: order.paymentStatus,
+    ...serializePaymentState(order),
     cancellable: isCancellable(order),
     confirmable: isConfirmable(order),
     items: serializeOrderItems(order.orderItems),
@@ -660,6 +669,8 @@ function serializeMemberOrderDetail(order) {
 
 const ORDER_DETAIL_INCLUDE = {
   orderItems: true,
+  stockReservations: { select: { state: true } },
+  paymentAttempts: { orderBy: { sequence: 'desc' }, take: 1 },
   statusHistories: {
     orderBy: [{ changedAt: 'asc' }, { id: 'asc' }],
   },
@@ -714,7 +725,11 @@ export async function listOrdersForMember(memberId, query = {}) {
       orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
       skip: (page - 1) * limit,
       take: limit,
-      include: { orderItems: true },
+      include: {
+        orderItems: true,
+        stockReservations: { select: { state: true } },
+        paymentAttempts: { orderBy: { sequence: 'desc' }, take: 1 },
+      },
     }),
   ]);
 

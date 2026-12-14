@@ -15,7 +15,7 @@ function normalizeIp(value) {
   return ip === '::1' ? '127.0.0.1' : ip.slice(0, 45);
 }
 
-export function buildVnpayPaymentUrl({ txnRef, amountVnd, ipAddress, orderInfo, createdAt, expiresAt }, env) {
+export function buildVnpayPaymentUrl({ txnRef, amountVnd, bankCode, ipAddress, orderInfo, createdAt, expiresAt }, env) {
   const config = getVnpayConfig(env);
   if (!Number.isSafeInteger(amountVnd) || amountVnd <= 0) {
     throw new AppError('Số tiền thanh toán không hợp lệ.', 500, 'PAYMENT_AMOUNT_INVALID');
@@ -35,6 +35,7 @@ export function buildVnpayPaymentUrl({ txnRef, amountVnd, ipAddress, orderInfo, 
     vnp_CreateDate: formatVnpayDate(createdAt),
     vnp_ExpireDate: formatVnpayDate(expiresAt),
   };
+  if (bankCode) params.vnp_BankCode = bankCode;
   const query = canonicalizeVnpayParams(params);
   const secureHash = signVnpayParams(params, config.hashSecret);
   return { paymentUrl: `${config.paymentUrl}?${query}&vnp_SecureHash=${secureHash}`, params };
@@ -92,6 +93,7 @@ export async function queryVnpayTransaction(attempt, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(request),
+      signal: AbortSignal.timeout(10_000),
     });
   } catch {
     throw new AppError('Không thể truy vấn VNPAY lúc này.', 503, 'VNPAY_QUERY_UNAVAILABLE');
