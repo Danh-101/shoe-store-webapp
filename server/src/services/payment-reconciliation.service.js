@@ -10,6 +10,14 @@ function safeLog(event, fields = {}) {
   console.info(JSON.stringify({ component: 'payment-reconciliation', event, ...fields }));
 }
 
+function classifyUnverifiedErrorKind(verification) {
+  if (!verification?.signatureValid) return 'SIGNATURE_INVALID';
+  if (!verification?.merchantValid || !verification?.referenceValid || !verification?.amountValid) {
+    return 'RESPONSE_MISMATCH';
+  }
+  return 'PROVIDER_ERROR';
+}
+
 function nextReconcileAt(attempt, now) {
   if (now.getTime() - attempt.createdAt.getTime() >= 24 * 60 * 60_000) return null;
   return new Date(now.getTime() + QUERYDR_MIN_INTERVAL_MS);
@@ -93,7 +101,18 @@ export async function reconcilePaymentAttempt(paymentAttemptId, {
     queryResult = await queryFn(attempt, { env, now });
   } catch (error) {
     queryError = error;
-    safeLog('query_error', { paymentAttemptId: attempt.id, errorName: error?.name || 'Error' });
+    const details = error?.details && typeof error.details === 'object' ? error.details : {};
+    safeLog('query_error', {
+      paymentAttemptId: attempt.id,
+      queryHost: details.queryHost ?? null,
+      errorName: error?.name || 'Error',
+      errorCode: error?.code || details.networkErrorCode || null,
+      errorKind: details.errorKind || (error?.code === 'VNPAY_NOT_CONFIGURED' ? 'CONFIG_ERROR' : 'UNKNOWN'),
+      networkErrorCode: details.networkErrorCode || error?.cause?.code || null,
+      httpStatus: details.httpStatus ?? null,
+      contentType: details.contentType ?? null,
+      providerResponseCode: null,
+    });
   }
 
   const verification = queryResult?.verification;
@@ -105,6 +124,14 @@ export async function reconcilePaymentAttempt(paymentAttemptId, {
   const response = queryResult?.body;
 
   if (verified && response?.vnp_ResponseCode === '00') {
+    safeLog('query_verified', {
+      paymentAttemptId: attempt.id,
+      queryHost: queryResult?.meta?.queryHost ?? null,
+      httpStatus: queryResult?.meta?.httpStatus ?? null,
+      contentType: queryResult?.meta?.contentType ?? null,
+      providerResponseCode: response?.vnp_ResponseCode || null,
+      providerTransactionStatus: response?.vnp_TransactionStatus || null,
+    });
     const applied = await applyVerifiedVnpayResult(response, 'QUERYDR', { env });
     const current = await db.paymentAttempt.findUnique({ where: { id: attempt.id } });
     if (['PAID', 'FAILED'].includes(current?.status)) {
@@ -112,6 +139,21 @@ export async function reconcilePaymentAttempt(paymentAttemptId, {
       return { queried: true, applied, status: current.status };
     }
   } else {
+    if (!queryError) {
+      safeLog('query_unverified', {
+        paymentAttemptId: attempt.id,
+        queryHost: queryResult?.meta?.queryHost ?? null,
+        httpStatus: queryResult?.meta?.httpStatus ?? null,
+        contentType: queryResult?.meta?.contentType ?? null,
+        providerResponseCode: response?.vnp_ResponseCode || null,
+        providerTransactionStatus: response?.vnp_TransactionStatus || null,
+        errorKind: classifyUnverifiedErrorKind(verification),
+        signatureValid: verification?.signatureValid ?? null,
+        merchantValid: verification?.merchantValid ?? null,
+        referenceValid: verification?.referenceValid ?? null,
+        amountValid: verification?.amountValid ?? null,
+      });
+    }
     await db.paymentAuditEvent.create({
       data: {
         paymentAttemptId: attempt.id,

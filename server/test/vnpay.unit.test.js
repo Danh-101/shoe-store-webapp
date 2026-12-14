@@ -291,3 +291,106 @@ test('B3.14 bank code and payment-method display contracts are strict', () => {
   });
   assert.equal(serialized.paymentMethod, 'UNKNOWN');
 });
+
+test('QueryDR diagnostic metadata captures timeout, HTTP error, invalid JSON, and unverified logs without secrets', async () => {
+  const attempt = {
+    id: 'attempt-diag',
+    orderId: 9,
+    txnRef: 'SLDIAG123',
+    amount: 5000,
+    providerCreatedAt: new Date('2026-10-29T03:00:00.000Z'),
+  };
+
+  await assert.rejects(
+    () => queryVnpayTransaction(attempt, {
+      env: ENV,
+      fetchImpl: async () => {
+        const err = new Error('The operation timed out');
+        err.name = 'TimeoutError';
+        throw err;
+      },
+    }),
+    (error) => error.code === 'VNPAY_QUERY_UNAVAILABLE'
+      && error.details.errorKind === 'TIMEOUT'
+      && error.details.queryHost === 'sandbox.vnpaytest.vn'
+      && error.details.httpStatus === null
+  );
+
+  await assert.rejects(
+    () => queryVnpayTransaction(attempt, {
+      env: ENV,
+      fetchImpl: async () => ({
+        ok: false,
+        status: 502,
+        headers: new Headers({ 'content-type': 'text/html; charset=utf-8' }),
+      }),
+    }),
+    (error) => error.code === 'VNPAY_QUERY_UNAVAILABLE'
+      && error.details.errorKind === 'HTTP_ERROR'
+      && error.details.httpStatus === 502
+      && error.details.contentType === 'text/html'
+  );
+
+  await assert.rejects(
+    () => queryVnpayTransaction(attempt, {
+      env: ENV,
+      fetchImpl: async () => ({
+        ok: true,
+        status: 200,
+        headers: new Headers({ 'content-type': 'text/html; charset=utf-8' }),
+        json: async () => { throw new SyntaxError('Unexpected token <'); },
+      }),
+    }),
+    (error) => error.code === 'VNPAY_QUERY_INVALID_JSON'
+      && error.details.errorKind === 'INVALID_JSON'
+      && error.details.httpStatus === 200
+      && error.details.contentType === 'text/html'
+  );
+
+  const logs = [];
+  const origInfo = console.info;
+  console.info = (line) => logs.push(line);
+  try {
+    const firstAt = new Date('2026-10-29T03:05:00.000Z');
+    const db = fakeReconciliationDb({
+      id: 'attempt-diag',
+      orderId: 9,
+      txnRef: 'SLDIAG123',
+      amount: 5000,
+      status: 'PENDING',
+      createdAt: new Date('2026-10-29T03:00:00.000Z'),
+      reservationExpiresAt: new Date('2026-10-29T04:00:00.000Z'),
+      nextReconcileAt: firstAt,
+    });
+
+    await reconcilePaymentAttempt('attempt-diag', {
+      now: firstAt,
+      env: ENV,
+      db,
+      queryFn: (target, opts) => queryVnpayTransaction(target, {
+        ...opts,
+        fetchImpl: async () => ({
+          ok: true,
+          status: 200,
+          headers: new Headers({ 'content-type': 'application/json; charset=utf-8' }),
+          json: async () => ({
+            vnp_ResponseCode: '91',
+            vnp_TransactionStatus: '01',
+            vnp_SecureHash: '0'.repeat(128),
+          }),
+        }),
+      }),
+    });
+
+    const unverifiedLog = logs.map((l) => JSON.parse(l)).find((l) => l.event === 'query_unverified');
+    assert.ok(unverifiedLog);
+    assert.equal(unverifiedLog.httpStatus, 200);
+    assert.equal(unverifiedLog.contentType, 'application/json');
+    assert.equal(unverifiedLog.providerResponseCode, '91');
+    assert.equal(unverifiedLog.errorKind, 'SIGNATURE_INVALID');
+    assert.equal(logs.join('\n').includes(ENV.VNP_HASH_SECRET), false);
+    assert.equal(logs.join('\n').includes('0'.repeat(128)), false);
+  } finally {
+    console.info = origInfo;
+  }
+});

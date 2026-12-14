@@ -63,6 +63,29 @@ export function verifyQueryDrResponse(response, attempt, env) {
   return { signatureValid, merchantValid, referenceValid, amountValid };
 }
 
+function readResponseMeta(response) {
+  const rawContentType = typeof response?.headers?.get === 'function'
+    ? response.headers.get('content-type')
+    : null;
+  return {
+    httpStatus: Number.isInteger(response?.status) ? response.status : null,
+    contentType: rawContentType ? String(rawContentType).split(';')[0].trim().slice(0, 100) : null,
+  };
+}
+
+function classifyFetchError(error) {
+  const networkErrorCode = error?.cause?.code || error?.code || null;
+  const isTimeout = error?.name === 'TimeoutError'
+    || error?.name === 'AbortError'
+    || networkErrorCode === 'ABORT_ERR'
+    || networkErrorCode === 'ETIMEDOUT';
+  return {
+    errorKind: isTimeout ? 'TIMEOUT' : 'NETWORK_ERROR',
+    networkErrorCode,
+    causeName: error?.name || 'Error',
+  };
+}
+
 export async function queryVnpayTransaction(attempt, {
   env = process.env,
   fetchImpl = globalThis.fetch,
@@ -70,6 +93,7 @@ export async function queryVnpayTransaction(attempt, {
   ipAddress = '127.0.0.1',
 } = {}) {
   const config = getVnpayConfig(env);
+  const queryHost = new URL(config.queryDrUrl).hostname;
   const request = {
     vnp_RequestId: randomUUID().replaceAll('-', '').slice(0, 32),
     vnp_Version: config.version,
@@ -95,10 +119,29 @@ export async function queryVnpayTransaction(attempt, {
       body: JSON.stringify(request),
       signal: AbortSignal.timeout(10_000),
     });
-  } catch {
-    throw new AppError('Không thể truy vấn VNPAY lúc này.', 503, 'VNPAY_QUERY_UNAVAILABLE');
+  } catch (error) {
+    throw new AppError('Không thể truy vấn VNPAY lúc này.', 503, 'VNPAY_QUERY_UNAVAILABLE', undefined, {
+      queryHost,
+      httpStatus: null,
+      contentType: null,
+      ...classifyFetchError(error),
+    });
   }
-  if (!response?.ok) throw new AppError('VNPAY QueryDR trả về lỗi.', 503, 'VNPAY_QUERY_UNAVAILABLE');
-  const body = await response.json();
-  return { body, verification: verifyQueryDrResponse(body, attempt, env) };
+  const meta = { queryHost, ...readResponseMeta(response) };
+  if (!response?.ok) {
+    throw new AppError('VNPAY QueryDR trả về lỗi.', 503, 'VNPAY_QUERY_UNAVAILABLE', undefined, {
+      ...meta,
+      errorKind: 'HTTP_ERROR',
+    });
+  }
+  let body;
+  try {
+    body = await response.json();
+  } catch {
+    throw new AppError('VNPAY QueryDR trả về dữ liệu không hợp lệ.', 503, 'VNPAY_QUERY_INVALID_JSON', undefined, {
+      ...meta,
+      errorKind: 'INVALID_JSON',
+    });
+  }
+  return { body, verification: verifyQueryDrResponse(body, attempt, env), meta };
 }
