@@ -28,16 +28,6 @@ export function verifyVnpayParams(params, secret) {
   return timingSafeEqual(Buffer.from(supplied, 'hex'), Buffer.from(expected, 'hex'));
 }
 
-export function signVnpayPipeData(values, secret) {
-  const data = values.map((value) => String(value ?? '')).join('|');
-  return createHmac('sha512', secret).update(data, 'utf8').digest('hex');
-}
-
-export function constantTimeHexEqual(left, right) {
-  if (!/^[a-f0-9]{128}$/i.test(left || '') || !/^[a-f0-9]{128}$/i.test(right || '')) return false;
-  return timingSafeEqual(Buffer.from(left, 'hex'), Buffer.from(right, 'hex'));
-}
-
 export function formatVnpayDate(date) {
   const parts = new Intl.DateTimeFormat('en-CA', {
     timeZone: 'Asia/Ho_Chi_Minh',

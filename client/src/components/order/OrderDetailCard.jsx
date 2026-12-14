@@ -1,12 +1,12 @@
-import { Link } from 'react-router-dom';
 import { formatPrice } from '../../config/site';
-import { getPaymentMethodLabel } from '../../utils/paymentPresentation';
+import { getPaymentMethodLabel, getPaymentStatusPresentation } from '../../utils/paymentPresentation';
 import {
   formatOrderDateTime,
   getOrderTotalLabel,
   getOrderStatusPresentation,
   isCancelledOrder,
 } from '../../utils/orderPresentation';
+import OrderPaymentStatusBlock from './OrderPaymentStatusBlock';
 import OrderTimeline from './OrderTimeline';
 import OrderItemThumbnail from './OrderItemThumbnail';
 
@@ -31,6 +31,14 @@ export default function OrderDetailCard({
 
   const statusInfo = getOrderStatusPresentation(order.status);
   const cancelled = isCancelledOrder(order.status);
+  const paymentStatusInfo = order.paymentMethod === 'VNPAY'
+    ? getPaymentStatusPresentation(order.paymentStatus, {
+        paymentMethod: order.paymentMethod,
+        orderStatus: order.status,
+        attemptStatus: order.paymentActions?.latestAttemptStatus,
+        canResumePendingAttempt: order.paymentActions?.canResumePendingAttempt,
+      })
+    : null;
 
   return (
     <div className="bg-white border border-[#e5e5e0] rounded-xs shadow-xs p-6 sm:p-7 space-y-6">
@@ -112,7 +120,11 @@ export default function OrderDetailCard({
           <span className="font-bold text-[#121212]">
             {getPaymentMethodLabel(order.paymentMethod)}
           </span>
-          {order.paymentMethod === 'VNPAY' && <span className="mt-1 block text-[11px] text-[#737373]">{order.paymentStatus}</span>}
+          {paymentStatusInfo && (
+            <span className={`mt-1.5 inline-flex border px-2 py-0.5 text-[11px] font-bold ${paymentStatusInfo.toneClass}`}>
+              {paymentStatusInfo.label}
+            </span>
+          )}
         </div>
       </div>
 
@@ -217,15 +229,8 @@ export default function OrderDetailCard({
           )}
         </div>
       )}
-      {actionsAvailable && order.paymentActions?.canPayNow && order.paymentActions.latestPaymentAttemptId && (
-        <div className="border-t border-[#e5e5e0] pt-5">
-          <Link
-            to={`/payment-result?attempt=${encodeURIComponent(order.paymentActions.latestPaymentAttemptId)}`}
-            className="inline-flex min-h-[44px] items-center justify-center bg-[#121212] px-6 text-xs font-bold uppercase tracking-wider text-white"
-          >
-            Thanh toán ngay
-          </Link>
-        </div>
+      {actionsAvailable && order.paymentMethod === 'VNPAY' && order.paymentStatus !== 'PAID' && (
+        <OrderPaymentStatusBlock order={order} onExpired={onRetryRefresh} />
       )}
     </div>
   );

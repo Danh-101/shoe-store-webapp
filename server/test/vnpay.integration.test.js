@@ -4,7 +4,10 @@ import { after, before, test } from 'node:test';
 import app from '../src/app.js';
 import prisma from '../src/config/db.js';
 import { updateAdminOrderStatus } from '../src/services/admin-order.service.js';
-import { reconcilePaymentAttempt, runPaymentReconciliationSweep } from '../src/services/payment-reconciliation.service.js';
+import {
+  runPaymentReconciliationSweep,
+  syncPaymentAttemptStateOnAccess,
+} from '../src/services/payment-reconciliation.service.js';
 import { signVnpayParams } from '../src/utils/vnpay-signature.js';
 import { assertIsolatedTestDatabase } from './testDatabaseGuard.js';
 
@@ -169,6 +172,9 @@ test('concurrent create is idempotent; forged IPN is rejected; valid duplicate i
     assert.deepEqual(stored.stockReservations.map((item) => item.state), ['SOLD']);
     assert.equal((await prisma.variant.findUnique({ where: { id: variant.id } })).stock, stockBefore - 1);
     assert.equal(await prisma.emailOutbox.count({ where: { eventKey: `payment.confirmed:${attempt.id}` } }), 1);
+    assert.equal((await api(`/api/payments/${attempt.id}/resume`, { method: 'POST', checkoutToken: fixture.guestToken, body: {} })).status, 409);
+    assert.equal((await api(`/api/payments/${attempt.id}/retry`, { method: 'POST', checkoutToken: fixture.guestToken, body: { bankCode: 'VNBANK' } })).status, 409);
+    assert.equal((await api(`/api/payments/${attempt.id}/switch-cod`, { method: 'POST', checkoutToken: fixture.guestToken, body: {} })).status, 409);
   } finally {
     await cleanupIntent(fixture.intent.id);
   }
@@ -198,10 +204,7 @@ test('FAILED keeps Order stock; retry does not decrement again; deadline release
     assert.equal(second.bankCode, 'VNPAYQR');
     assert.equal((await prisma.variant.findUnique({ where: { id: variant.id } })).stock, stockBefore - 1);
 
-    await runPaymentReconciliationSweep({
-      now: new Date(),
-      queryFn: async () => { throw new Error('must not query a FAILED attempt'); },
-    });
+    await runPaymentReconciliationSweep({ now: new Date() });
     assert.equal((await prisma.order.findUnique({ where: { checkoutIntentId: fixture.intent.id } })).status, 'PENDING');
 
     assert.equal((await sendIpn(signedIpn(second, { responseCode: '24', transactionStatus: '02', transactionNo: '654321' }))).body.RspCode, '00');
@@ -209,13 +212,17 @@ test('FAILED keeps Order stock; retry does not decrement again; deadline release
       where: { id: second.orderId },
       data: { paymentDeadlineAt: new Date(Date.now() - 1000) },
     });
-    await runPaymentReconciliationSweep({
-      now: new Date(),
-      queryFn: async () => { throw new Error('must not query a FAILED attempt'); },
-    });
+    await runPaymentReconciliationSweep({ now: new Date() });
     const cancelled = await prisma.order.findUnique({ where: { checkoutIntentId: fixture.intent.id } });
     assert.equal(cancelled.status, 'CANCELLED');
     assert.equal((await prisma.variant.findUnique({ where: { id: variant.id } })).stock, stockBefore);
+
+    assert.equal((await api(`/api/payments/${second.id}/retry`, {
+      method: 'POST', checkoutToken: fixture.guestToken, body: { bankCode: 'VNBANK' },
+    })).status, 409);
+    assert.equal((await api(`/api/payments/${second.id}/switch-cod`, {
+      method: 'POST', checkoutToken: fixture.guestToken, body: {},
+    })).status, 409);
 
     assert.equal((await sendIpn(signedIpn(second, { transactionNo: 'LATE123' }))).body.RspCode, '00');
     const afterLate = await prisma.order.findUnique({ where: { id: cancelled.id } });
@@ -232,26 +239,60 @@ test('FAILED keeps Order stock; retry does not decrement again; deadline release
   }
 });
 
-test('payment status requires ownership and Return does not mark an attempt paid', async () => {
-  const fixture = await createVerifiedIntent('ownership');
+test('PENDING resume reuses exact attempt without extra order or stock decrement; Return moves PENDING to NEEDS_RECONCILIATION without confirming', async () => {
+  const fixture = await createVerifiedIntent('resume-ownership');
+  const stockBefore = (await prisma.variant.findUnique({ where: { id: variant.id } })).stock;
   try {
     const created = await api('/api/payments/vnpay/create', {
       method: 'POST', checkoutToken: fixture.guestToken,
       body: { checkoutIntentId: fixture.intent.id, acceptedQuoteVersion: fixture.intent.quoteVersion, bankCode: 'VNBANK' },
     });
     const attemptId = created.body.data.paymentAttemptId;
+    assert.equal(created.body.data.paymentActions.canResumePendingAttempt, true);
+    assert.equal(created.body.data.paymentActions.canPayNow, false);
+
     assert.equal((await api(`/api/payments/${attemptId}/status`, { checkoutToken: 'wrong-token' })).status, 403);
-    assert.equal((await api(`/api/payments/${attemptId}/status`, { checkoutToken: fixture.guestToken })).status, 200);
+    assert.equal((await api(`/api/payments/${attemptId}/resume`, { method: 'POST', checkoutToken: 'wrong-token', body: {} })).status, 403);
+
+    const statusRes = await api(`/api/payments/${attemptId}/status`, { checkoutToken: fixture.guestToken });
+    assert.equal(statusRes.status, 200);
+    assert.equal(statusRes.body.data.paymentActions.canResumePendingAttempt, true);
+
+    const resumed = await api(`/api/payments/${attemptId}/resume`, {
+      method: 'POST', checkoutToken: fixture.guestToken, body: {},
+    });
+    assert.equal(resumed.status, 200);
+    assert.equal(resumed.body.data.paymentAttemptId, attemptId);
+    assert.equal(resumed.body.data.paymentUrl, created.body.data.paymentUrl);
+    assert.equal(await prisma.order.count({ where: { checkoutIntentId: fixture.intent.id } }), 1);
+    assert.equal(await prisma.paymentAttempt.count({ where: { orderId: (await prisma.order.findUnique({ where: { checkoutIntentId: fixture.intent.id } })).id } }), 1);
+    assert.equal((await prisma.variant.findUnique({ where: { id: variant.id } })).stock, stockBefore - 1);
+
     const attempt = await prisma.paymentAttempt.findUnique({ where: { id: attemptId } });
+    const invalidReturnParams = signedIpn(attempt);
+    invalidReturnParams.vnp_SecureHash = '0'.repeat(128);
+    const invalidReturn = await fetch(`${baseUrl}/api/payments/vnpay/return?${new URLSearchParams(invalidReturnParams)}`, { redirect: 'manual' });
+    assert.equal(invalidReturn.status, 302);
+    assert.equal((await prisma.paymentAttempt.findUnique({ where: { id: attemptId } })).status, 'PENDING');
+    assert.equal((await api(`/api/payments/${attemptId}/status`, { checkoutToken: fixture.guestToken })).body.data.paymentActions.canResumePendingAttempt, true);
+
     const response = await fetch(`${baseUrl}/api/payments/vnpay/return?${new URLSearchParams(signedIpn(attempt))}`, { redirect: 'manual' });
     assert.equal(response.status, 302);
-    assert.notEqual((await prisma.paymentAttempt.findUnique({ where: { id: attemptId } })).status, 'PAID');
+    const afterReturn = await prisma.paymentAttempt.findUnique({ where: { id: attemptId } });
+    assert.equal(afterReturn.status, 'NEEDS_RECONCILIATION');
+    assert.equal(afterReturn.nextReconcileAt, null);
+
+    const statusAfterReturn = await api(`/api/payments/${attemptId}/status`, { checkoutToken: fixture.guestToken });
+    assert.equal(statusAfterReturn.body.data.paymentActions.canResumePendingAttempt, false);
+    assert.equal(statusAfterReturn.body.data.paymentActions.canPayNow, false);
+    assert.equal(statusAfterReturn.body.data.paymentActions.blockedReason, 'PAYMENT_RESULT_UNCERTAIN');
   } finally {
     await cleanupIntent(fixture.intent.id);
   }
+  assert.equal((await prisma.variant.findUnique({ where: { id: variant.id } })).stock, stockBefore);
 });
 
-test('verified failure can switch the same Order to COD without a second stock decrement', async () => {
+test('verified failure can switch the same Order to COD once without duplicate stock decrement or email', async () => {
   const fixture = await createVerifiedIntent('switch-cod');
   const stockBefore = (await prisma.variant.findUnique({ where: { id: variant.id } })).stock;
   try {
@@ -274,106 +315,77 @@ test('verified failure can switch the same Order to COD without a second stock d
     assert.equal(order.paymentAttempts.length, 1);
     assert.deepEqual(order.stockReservations.map((item) => item.state), ['SOLD']);
     assert.equal((await prisma.variant.findUnique({ where: { id: variant.id } })).stock, stockBefore - 1);
+    assert.equal(await prisma.emailOutbox.count({ where: { eventKey: `order.created:${order.id}` } }), 1);
+    assert.equal((await api(`/api/payments/${attempt.id}/switch-cod`, {
+      method: 'POST', checkoutToken: fixture.guestToken, body: {},
+    })).status, 409);
+
+    assert.equal((await sendIpn(signedIpn(attempt, { transactionNo: 'DUPCOD1' }))).body.RspCode, '00');
+    const orderAfterDup = await prisma.order.findUnique({ where: { id: attempt.orderId } });
+    assert.equal(orderAfterDup.status, 'PENDING');
+    assert.equal(orderAfterDup.paymentMethod, 'COD');
+    assert.equal(await prisma.paymentException.count({
+      where: { paymentAttemptId: attempt.id, reason: 'DUPLICATE_PAYMENT' },
+    }), 1);
   } finally {
     await cleanupIntent(fixture.intent.id);
   }
   assert.equal((await prisma.variant.findUnique({ where: { id: variant.id } })).stock, stockBefore);
 });
 
-test('mocked QueryDR enforces a persisted 300-second interval and applies only verified payment once', async () => {
-  const fixture = await createVerifiedIntent('querydr');
+test('uncertain IPN codes (07, 04) and expired 15m window stay NEEDS_RECONCILIATION without QueryDR or retry unlock', async () => {
+  const fixture = await createVerifiedIntent('uncertain-codes');
+  const stockBefore = (await prisma.variant.findUnique({ where: { id: variant.id } })).stock;
+  const origFetch = globalThis.fetch;
+  let externalFetchCalls = 0;
+  globalThis.fetch = async (url, opts) => {
+    if (!String(url).startsWith(baseUrl)) externalFetchCalls += 1;
+    return origFetch(url, opts);
+  };
   try {
     const created = await api('/api/payments/vnpay/create', {
       method: 'POST', checkoutToken: fixture.guestToken,
       body: { checkoutIntentId: fixture.intent.id, acceptedQuoteVersion: fixture.intent.quoteVersion, bankCode: 'VNBANK' },
     });
-    const attempt = await prisma.paymentAttempt.findUnique({ where: { id: created.body.data.paymentAttemptId } });
-    assert.equal(attempt.gatewayExpiresAt.getTime() - attempt.providerCreatedAt.getTime(), 900_000);
-    assert.equal(attempt.reservationExpiresAt.getTime() - attempt.gatewayExpiresAt.getTime(), 900_000);
-    assert.equal(attempt.nextReconcileAt.getTime(), attempt.gatewayExpiresAt.getTime());
-    const pendingBody = signedIpn(attempt, { responseCode: '00', transactionStatus: '01' });
-    const firstQueryAt = attempt.gatewayExpiresAt;
-    await reconcilePaymentAttempt(attempt.id, {
-      now: firstQueryAt,
-      queryFn: async () => ({
-        body: pendingBody,
-        verification: { signatureValid: true, merchantValid: true, referenceValid: true, amountValid: true },
-      }),
+    const attemptId = created.body.data.paymentAttemptId;
+    await prisma.paymentAttempt.update({
+      where: { id: attemptId },
+      data: { gatewayExpiresAt: new Date(Date.now() - 1000) },
     });
-    const pending = await prisma.paymentAttempt.findUnique({ where: { id: attempt.id } });
-    assert.equal(pending.status, 'NEEDS_RECONCILIATION');
-    assert.equal(pending.lastReconciledAt.getTime(), firstQueryAt.getTime());
-    assert.equal(pending.nextReconcileAt.getTime() - firstQueryAt.getTime(), 300_000);
 
-    const paidBody = signedIpn(attempt, { responseCode: '00', transactionStatus: '00', transactionNo: 'QUERY123' });
-    let paidQueryCalls = 0;
-    const paidQuery = async () => {
-      paidQueryCalls += 1;
-      return {
-        body: paidBody,
-        verification: { signatureValid: true, merchantValid: true, referenceValid: true, amountValid: true },
-      };
-    };
-    const early = await reconcilePaymentAttempt(attempt.id, {
-      now: new Date(firstQueryAt.getTime() + 299_999),
-      queryFn: paidQuery,
+    const statusAfterWindow = await api(`/api/payments/${attemptId}/status`, { checkoutToken: fixture.guestToken });
+    assert.equal(statusAfterWindow.status, 200);
+    assert.equal(statusAfterWindow.body.data.attemptStatus, 'NEEDS_RECONCILIATION');
+    assert.equal(statusAfterWindow.body.data.paymentActions.canResumePendingAttempt, false);
+    assert.equal(statusAfterWindow.body.data.paymentActions.canPayNow, false);
+    assert.equal(statusAfterWindow.body.data.paymentActions.blockedReason, 'PAYMENT_RESULT_UNCERTAIN');
+
+    const resumeExpired = await api(`/api/payments/${attemptId}/resume`, {
+      method: 'POST', checkoutToken: fixture.guestToken, body: {},
     });
-    assert.equal(early.skipped, true);
-    assert.ok(['NOT_DUE', 'QUERYDR_MIN_INTERVAL'].includes(early.reason));
-    assert.equal(paidQueryCalls, 0);
+    assert.equal(resumeExpired.status, 409);
 
-    const nextQueryAt = new Date(firstQueryAt.getTime() + 300_000);
-    await Promise.all([
-      reconcilePaymentAttempt(attempt.id, { now: nextQueryAt, queryFn: paidQuery }),
-      reconcilePaymentAttempt(attempt.id, { now: nextQueryAt, queryFn: paidQuery }),
-    ]);
-    assert.equal(paidQueryCalls, 1);
-    const applied = await prisma.paymentAttempt.findUnique({ where: { id: attempt.id } });
-    assert.equal(applied.status, 'PAID');
-    assert.equal(applied.verifiedSource, 'QUERYDR');
+    const attempt = await prisma.paymentAttempt.findUnique({ where: { id: attemptId } });
+    assert.equal((await sendIpn(signedIpn(attempt, { responseCode: '99', transactionStatus: '02' }))).body.RspCode, '00');
+    const after99 = await api(`/api/payments/${attemptId}/status`, { checkoutToken: fixture.guestToken });
+    assert.equal(after99.body.data.attemptStatus, 'NEEDS_RECONCILIATION');
+    assert.equal(after99.body.data.paymentActions.canPayNow, false);
+    assert.equal(after99.body.data.paymentActions.canSwitchToCod, false);
+
+    assert.equal((await sendIpn(signedIpn(attempt, { responseCode: '07', transactionStatus: '07' }))).body.RspCode, '00');
+    const after07 = await api(`/api/payments/${attemptId}/status`, { checkoutToken: fixture.guestToken });
+    assert.equal(after07.body.data.attemptStatus, 'NEEDS_RECONCILIATION');
+    assert.equal(after07.body.data.paymentActions.canPayNow, false);
+    assert.equal((await prisma.variant.findUnique({ where: { id: variant.id } })).stock, stockBefore - 1);
+    assert.equal(externalFetchCalls, 0);
   } finally {
+    globalThis.fetch = origFetch;
     await cleanupIntent(fixture.intent.id);
   }
 });
 
-test('QueryDR response 94 remains uncertain and does not release stock before reservation expiry', async () => {
-  const fixture = await createVerifiedIntent('querydr-94');
-  try {
-    const created = await api('/api/payments/vnpay/create', {
-      method: 'POST', checkoutToken: fixture.guestToken,
-      body: { checkoutIntentId: fixture.intent.id, acceptedQuoteVersion: fixture.intent.quoteVersion, bankCode: 'VNBANK' },
-    });
-    const attempt = await prisma.paymentAttempt.findUnique({ where: { id: created.body.data.paymentAttemptId } });
-    const duplicateRequestBody = signedIpn(attempt, { responseCode: '94', transactionStatus: '01' });
-    const result = await reconcilePaymentAttempt(attempt.id, {
-      now: attempt.gatewayExpiresAt,
-      queryFn: async () => ({
-        body: duplicateRequestBody,
-        verification: { signatureValid: true, merchantValid: true, referenceValid: true, amountValid: true },
-      }),
-    });
-    assert.equal(result.status, 'NEEDS_RECONCILIATION');
-    const uncertain = await prisma.paymentAttempt.findUnique({
-      where: { id: attempt.id },
-      include: { stockReservations: true },
-    });
-    const order = await prisma.order.findUnique({ where: { id: uncertain.orderId } });
-    assert.equal(uncertain.status, 'NEEDS_RECONCILIATION');
-    assert.deepEqual(uncertain.stockReservations.map((item) => item.state), ['HELD']);
-    assert.equal(order.status, 'PENDING');
-    const audit = await prisma.paymentAuditEvent.findFirst({
-      where: { paymentAttemptId: attempt.id, source: 'QUERYDR', responseCode: '94' },
-      orderBy: { createdAt: 'desc' },
-    });
-    assert.ok(audit);
-    assert.notEqual(uncertain.status, 'FAILED');
-  } finally {
-    await cleanupIntent(fixture.intent.id);
-  }
-});
-
-test('unconfirmed expiry releases reservation once and cancels without guessing payment result', async () => {
-  const fixture = await createVerifiedIntent('uncertain');
+test('unconfirmed deadline expiry releases reservation once via worker and sync helper without QueryDR', async () => {
+  const fixture = await createVerifiedIntent('uncertain-expiry');
   const stockBefore = (await prisma.variant.findUnique({ where: { id: variant.id } })).stock;
   try {
     const created = await api('/api/payments/vnpay/create', {
@@ -392,19 +404,17 @@ test('unconfirmed expiry releases reservation once and cancels without guessing 
       data: {
         gatewayExpiresAt: new Date(now.getTime() - 2000),
         reservationExpiresAt: new Date(now.getTime() - 1000),
-        nextReconcileAt: new Date(now.getTime() - 2000),
       },
     });
-    const result = await reconcilePaymentAttempt(attemptId, {
-      now,
-      queryFn: async () => { throw new Error('mocked provider timeout'); },
-    });
+    const result = await syncPaymentAttemptStateOnAccess(attemptId, { now });
     assert.equal(result.cancelled, true);
     const attempt = await prisma.paymentAttempt.findUnique({ where: { id: attemptId }, include: { stockReservations: true } });
     const order = await prisma.order.findUnique({ where: { checkoutIntentId: fixture.intent.id } });
     assert.equal(attempt.status, 'NEEDS_RECONCILIATION');
+    assert.equal(attempt.nextReconcileAt, null);
     assert.deepEqual(attempt.stockReservations.map((item) => item.state), ['RELEASED']);
     assert.equal(order.status, 'CANCELLED');
+    assert.equal(order.paymentStatus, 'NEEDS_RECONCILIATION');
     assert.equal(order.paymentCancelReason, 'PAYMENT_DEADLINE_EXPIRED');
     assert.equal((await prisma.variant.findUnique({ where: { id: variant.id } })).stock, stockBefore);
   } finally {

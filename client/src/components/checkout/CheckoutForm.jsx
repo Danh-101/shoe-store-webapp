@@ -230,7 +230,7 @@ const CheckoutForm = forwardRef(function CheckoutForm(
           <input type="radio" name="paymentMethod" value="VNPAY" checked={paymentMethod === 'VNPAY'} onChange={() => onPaymentMethodChange('VNPAY')} disabled={submitting} className="mt-0.5" />
           <div>
             <p className="text-xs font-extrabold uppercase tracking-wider text-[#121212]">VNPAY Sandbox</p>
-            <p className="mt-1 text-[11px] leading-relaxed text-[#525252]">Chuyển sang cổng PAY Sandbox. STEP/LAB không tự tạo mã QR và chỉ xác nhận sau IPN/QueryDR hợp lệ.</p>
+            <p className="mt-1 text-[11px] leading-relaxed text-[#525252]">Chuyển sang cổng PAY Sandbox. STEP/LAB không tự tạo mã QR và chỉ xác nhận sau IPN hợp lệ.</p>
           </div>
         </label>
         {paymentMethod === 'VNPAY' && (

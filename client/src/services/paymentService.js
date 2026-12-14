@@ -31,6 +31,12 @@ export function getPaymentStatus(paymentAttemptId, credentials = {}) {
   return paymentRequest(`/payments/${encodeURIComponent(paymentAttemptId)}/status`, credentials);
 }
 
+export function resumeVnpayPayment(paymentAttemptId, credentials = {}) {
+  return paymentRequest(`/payments/${encodeURIComponent(paymentAttemptId)}/resume`, {
+    method: 'POST', body: {}, ...credentials,
+  });
+}
+
 export function retryVnpayPayment(paymentAttemptId, bankCode, credentials = {}) {
   return paymentRequest(`/payments/${encodeURIComponent(paymentAttemptId)}/retry`, {
     method: 'POST', body: { bankCode }, ...credentials,

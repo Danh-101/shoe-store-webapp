@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { Link, useLocation, useNavigate, useParams } from 'react-router-dom';
 import OrderActionDialog from '../components/order/OrderActionDialog';
 import OrderItems from '../components/order/OrderItems';
+import OrderPaymentStatusBlock from '../components/order/OrderPaymentStatusBlock';
 import OrderTimeline from '../components/order/OrderTimeline';
 import { formatPrice } from '../config/site';
 import { useAuth } from '../context/authContextValue';
@@ -275,18 +276,12 @@ export default function MemberOrderDetailPage() {
                 <div className="mt-5 border-t border-[#eeeeea] pt-4 text-xs">
                   <p className="text-[#737373]">Phương thức thanh toán</p>
                   <p className="mt-1 font-bold">{getPaymentMethodLabel(order.paymentMethod)}</p>
-                  {order.paymentMethod === 'VNPAY' && (
-                    <p className="mt-1 text-[11px] text-[#737373]">{order.paymentStatus}</p>
-                  )}
+                  <OrderPaymentStatusBlock
+                    order={order}
+                    resumeToken={token}
+                    onExpired={loadOrder}
+                  />
                 </div>
-                {order.paymentActions?.canPayNow && order.paymentActions.latestPaymentAttemptId && (
-                  <Link
-                    to={`/payment-result?attempt=${encodeURIComponent(order.paymentActions.latestPaymentAttemptId)}`}
-                    className="mt-5 flex min-h-[46px] w-full items-center justify-center bg-[#121212] px-5 text-xs font-extrabold uppercase tracking-wider text-white"
-                  >
-                    Thanh toán ngay
-                  </Link>
-                )}
               </section>
 
               <section className="border border-[#d4d4ce] bg-white p-5 sm:p-6">

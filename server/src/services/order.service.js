@@ -606,6 +606,7 @@ function serializePaymentState(order) {
   return {
     paymentMethod: order.paymentMethod,
     paymentStatus: order.paymentStatus,
+    paymentCancelReason: order.paymentCancelReason || null,
     paymentDeadlineAt: actions.paymentDeadlineAt,
     paymentActions: actions,
   };

@@ -1,6 +1,7 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
 import { Link, useLocation, useNavigate, useSearchParams } from 'react-router-dom';
 import OrderItems from '../components/order/OrderItems';
+import OrderPaymentStatusBlock from '../components/order/OrderPaymentStatusBlock';
 import { formatPrice } from '../config/site';
 import { useAuth } from '../context/authContextValue';
 import { getMemberOrders } from '../services/memberOrderService';
@@ -97,6 +98,10 @@ export default function MemberOrdersPage() {
     if (nextPage < 1 || (pagination.totalPages > 0 && nextPage > pagination.totalPages)) return;
     setSearchParams({ page: String(nextPage) });
   };
+
+  const handlePaymentExpired = useCallback(() => {
+    setRetryKey((value) => value + 1);
+  }, []);
 
   return (
     <div className="mx-auto max-w-7xl px-4 py-10 sm:px-6 sm:py-14 lg:px-8 lg:py-16">
@@ -204,14 +209,14 @@ export default function MemberOrdersPage() {
                         >
                           Xem chi tiết
                         </Link>
-                        {order.paymentActions?.canPayNow && order.paymentActions.latestPaymentAttemptId && (
-                          <Link
-                            to={`/payment-result?attempt=${encodeURIComponent(order.paymentActions.latestPaymentAttemptId)}`}
-                            className="mt-2 inline-flex min-h-[44px] w-full items-center justify-center bg-[#121212] px-5 py-2.5 text-xs font-extrabold uppercase tracking-wider text-white lg:w-auto"
-                          >
-                            Thanh toán ngay
-                          </Link>
-                        )}
+                        <OrderPaymentStatusBlock
+                          order={order}
+                          compact
+                          resumeToken={token}
+                          onExpired={handlePaymentExpired}
+                          showCancelReason={false}
+                          showShopAgainLink={false}
+                        />
                       </div>
                     </article>
                   </li>

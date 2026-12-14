@@ -17,7 +17,10 @@ import {
   verifyCheckoutOtp,
 } from '../services/checkout-intent.service.js';
 import { normalizeClientIp } from '../services/security-throttle.service.js';
-import { reconcilePaymentStatusOnAccess } from '../services/payment-reconciliation.service.js';
+import {
+  syncMemberPendingVnpayOrders,
+  syncPaymentAttemptStateOnAccess,
+} from '../services/payment-reconciliation.service.js';
 import { AppError } from '../utils/errors.js';
 
 function checkoutActor(req) {
@@ -127,6 +130,7 @@ export async function confirmIntentCod(req, res, next) {
  */
 export async function listMemberOrders(req, res, next) {
   try {
+    await syncMemberPendingVnpayOrders(req.member.id);
     const result = await listOrdersForMember(req.member.id, req.query);
     res.status(200).json({
       success: true,
@@ -148,7 +152,7 @@ export async function getMemberOrder(req, res, next) {
     };
     let result = await getOrderForMember(input);
     if (result.paymentActions?.latestPaymentAttemptId) {
-      await reconcilePaymentStatusOnAccess(result.paymentActions.latestPaymentAttemptId);
+      await syncPaymentAttemptStateOnAccess(result.paymentActions.latestPaymentAttemptId);
       result = await getOrderForMember(input);
     }
     res.status(200).json({
@@ -169,7 +173,7 @@ export async function lookupOrder(req, res, next) {
     const input = { orderCode, receiverPhone };
     let result = await lookupGuestOrder(input);
     if (result.paymentActions?.latestPaymentAttemptId) {
-      await reconcilePaymentStatusOnAccess(result.paymentActions.latestPaymentAttemptId);
+      await syncPaymentAttemptStateOnAccess(result.paymentActions.latestPaymentAttemptId);
       result = await lookupGuestOrder(input);
     }
     res.status(200).json({

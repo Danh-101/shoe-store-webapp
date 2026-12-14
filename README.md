@@ -58,16 +58,14 @@ README mô tả đúng trạng thái hiện tại của dự án. Những tích 
 - Quản lý tài khoản Admin, khách hàng, đơn hàng và đánh giá.
 - Upload ảnh được kiểm tra định dạng và lưu trong vùng uploads riêng.
 
-### B3 VNPAY Sandbox — chưa nghiệm thu provider
+### B3 VNPAY Sandbox — xác nhận qua IPN
 
-Source và automated tests cho B3 đang được phát triển, gồm Payment Attempt, IPN/Return, QueryDR, reservation tồn kho, retry và reconciliation. Phần này:
+Source và automated tests cho B3 đã chuyển sang mô hình xác nhận thanh toán qua **VNPAY IPN hợp lệ**, kèm:
 
-- Chưa được nghiệm thu E2E với VNPAY Sandbox thật.
-- Chưa được áp dụng migration vào database development/production trong quy trình release.
-- Không được xem là thanh toán online đang hoạt động thực tế.
-- Đang tạm dừng để ưu tiên Docker/Hosting; sẽ được đồng bộ và nghiệm thu sau Hosting.
-
-Docker baseline hiện tại dựa trên B1+B2 ổn định và không phải bản release B3.
+- Payment Attempt (`VNBANK`, `VNPAYQR`), Return URL (chỉ hiển thị/ghi nhận audit, không tự xác nhận `PAID`/`FAILED`), và cơ chế resume có điều kiện khi phiên `PENDING` còn hiệu lực.
+- Giữ tồn kho 30 phút cho mỗi đơn VNPAY, giới hạn phiên 15 phút, retry VNPAY hoặc chuyển sang COD sau khi có xác minh thất bại dứt điểm.
+- Worker & kiểm tra truy cập tự động hủy đơn quá hạn 30 phút, hoàn tồn kho một lần và ghi `PaymentException` cho IPN đến muộn hoặc thanh toán trùng.
+- QueryDR đã được loại bỏ khỏi runtime do hạn chế sandbox; các giao dịch mất IPN được giữ `NEEDS_RECONCILIATION` để Admin đối soát thủ công.
 
 ## Cấu trúc dự án
 
